@@ -86,6 +86,10 @@ export class SidecarApp {
     }
 
     const pathname = parsed.pathname;
+    if (verb === 'POST' && pathname === '/api/quota/refresh') {
+      globalThis.__geminiChanManualQuotaRefreshAt = Date.now();
+    }
+
     const handler = this.routes.get(`${verb} ${pathname}`) ??
       (verb === 'GET' ? this.pages.get(pathname) : undefined);
 

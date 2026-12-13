@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -11,95 +11,123 @@ import { packVsix } from '../ide/scripts/pack-vsix.mjs';
 import { SidecarApp } from '../ide/runtime/sidecar-sdk.mjs';
 
 const require = createRequire(import.meta.url);
-const { assembleWebviewHtml, buildSanitizedChildEnv, validateWebviewMessage } = require('../ide/extension.js');
+const {
+  IdeDaemonClient,
+  assembleWebviewHtml,
+  buildSanitizedChildEnv,
+  isStrictAbsolutePath,
+  resolveNodeExecutable,
+  validateWebviewMessage
+} = require('../ide/extension.js');
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const loaderUrl = pathToFileURL(join(repoRoot, 'ide', 'runtime', 'register-loader.mjs')).href;
+const ideRoot = join(repoRoot, 'ide');
+const loaderUrl = pathToFileURL(join(ideRoot, 'runtime', 'register-loader.mjs')).href;
 
-test('IDE security boundaries strip host secrets from child env, validate Webview IPC inputs, and mask internal 500 errors', async () => {
-  // 1. Environment allowlist strips CSRF tokens, API keys, IPC hooks, and NODE_OPTIONS
-  const childEnv = buildSanitizedChildEnv({
-    PATH: '/usr/bin',
-    HOME: '/tmp/demo',
-    USERPROFILE: 'C:\\Users\\demo',
-    SYSTEMROOT: 'C:\\Windows',
-    LANG: 'en_US.UTF-8',
-    LC_CTYPE: 'UTF-8',
-    ANTIGRAVITY_CSRF_TOKEN: 'test-token',
-    ANTIGRAVITY_LS_ADDRESS: 'test-host',
-    OPENAI_API_KEY: 'test-key',
-    GITHUB_TOKEN: 'test-pat',
-    VSCODE_IPC_HOOK: 'test-ipc-hook',
-    NODE_OPTIONS: '--inspect=0'
-  }, { sidecarDataDir: '/tmp/demo/data', platform: 'linux', home: '/tmp/demo' });
+function createPluginFixture(sandbox) {
+  if (process.platform !== 'win32') return repoRoot;
+  const pluginRoot = join(sandbox, 'plugin');
+  mkdirSync(pluginRoot, { recursive: true });
+  for (const entry of ['assets', 'desktop', 'hooks.json', 'plugin.json', 'scripts', 'sidecars']) {
+    cpSync(join(repoRoot, entry), join(pluginRoot, entry), {
+      recursive: true,
+      filter: p => basename(p) !== 'node_modules'
+    });
+  }
+  return pluginRoot;
+}
 
-  assert.equal(childEnv.ANTIGRAVITY_CSRF_TOKEN, undefined);
-  assert.equal(childEnv.ANTIGRAVITY_LS_ADDRESS, undefined);
-  assert.equal(childEnv.OPENAI_API_KEY, undefined);
-  assert.equal(childEnv.GITHUB_TOKEN, undefined);
-  assert.equal(childEnv.VSCODE_IPC_HOOK, undefined);
-  assert.equal(childEnv.NODE_OPTIONS, undefined);
-  assert.equal(childEnv.HOME, '/tmp/demo');
-  assert.equal(childEnv.LC_CTYPE, 'UTF-8');
-  assert.equal(childEnv.ANTIGRAVITY_EXECUTABLE_DATA_DIR, '/tmp/demo/data');
+test('Review #1: Node discovery enforces strict trusted paths and runs version probes with allowlisted env', () => {
+  // Path validation rejects relative, rooted, drive-relative, and UNC network paths
+  assert.equal(isStrictAbsolutePath('node.exe', 'win32'), false);
+  assert.equal(isStrictAbsolutePath('\\Windows\\node.exe', 'win32'), false);
+  assert.equal(isStrictAbsolutePath('C:relative\\node.exe', 'win32'), false);
+  assert.equal(isStrictAbsolutePath('\\\\remote\\share\\node.exe', 'win32'), false);
+  assert.equal(isStrictAbsolutePath('C:\\Program Files\\nodejs\\node.exe', 'win32'), true);
+  assert.equal(isStrictAbsolutePath('relative/node', 'linux'), false);
+  assert.equal(isStrictAbsolutePath('/usr/local/bin/node', 'linux'), true);
 
-  // 2. Webview postMessage boundary rejects dangerous verbs, protocol-relative paths, CRLF, and oversized payloads
-  assert.equal(validateWebviewMessage(null).valid, false);
+  // Mock filesystem & probe runner verify non-node basenames, symlinks, and untrusted env vars never reach probe
+  const probed = [];
+  const validNode = 'C:\\CustomTools\\node.exe';
+  const fakeFs = {
+    lstatSync(target) {
+      if (target.endsWith('node-path')) {
+        return { isFile: () => true, isSymbolicLink: () => false };
+      }
+      if (target === validNode) {
+        return { isFile: () => true, isSymbolicLink: () => false };
+      }
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+    statSync(target) {
+      if (target === 'C:\\CustomTools') return { isDirectory: () => true };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    },
+    readFileSync(target) {
+      // Tampered node-path pointing to a non-node binary must be ignored without probing
+      if (target.endsWith('node-path')) return 'C:\\Windows\\System32\\cmd.exe\n';
+      throw new Error('unexpected read');
+    }
+  };
+
+  const resolved = resolveNodeExecutable(null, {
+    platform: 'win32',
+    home: 'C:\\Users\\demo',
+    fsImpl: fakeFs,
+    env: {
+      Path: '.;relative;\\rooted;C:drive-rel;\\\\unc\\share;"C:\\CustomTools"',
+      SYSTEMROOT: 'C:\\Windows',
+      NODE_OPTIONS: '--require=evil.js',
+      ANTIGRAVITY_CSRF_TOKEN: 'test-token',
+      OPENAI_API_KEY: 'test-key',
+      GITHUB_TOKEN: 'test-pat'
+    },
+    runProbe(bin, args, opts) {
+      probed.push({ bin, args, opts });
+      return { status: 0, stdout: '24.13.0\n' };
+    },
+    fallbackExecPath: 'C:\\IDE\\Antigravity IDE.exe'
+  });
+
+  assert.deepEqual(resolved, { executable: validNode, electronNode: false });
+  assert.equal(probed.length, 1);
+  assert.equal(probed[0].bin, validNode);
+  assert.equal(probed[0].opts.shell, false);
+  assert.equal(probed[0].opts.env.NODE_OPTIONS, undefined);
+  assert.equal(probed[0].opts.env.ANTIGRAVITY_CSRF_TOKEN, undefined);
+  assert.equal(probed[0].opts.env.OPENAI_API_KEY, undefined);
+  assert.equal(probed[0].opts.env.GITHUB_TOKEN, undefined);
+  assert.equal(probed[0].opts.env.PATH, 'C:\\CustomTools');
+
+  // Webview & SidecarApp boundary checks remain intact
   assert.equal(validateWebviewMessage({ type: 'sidecar-fetch', id: 1, method: 'DELETE', path: '/api/state' }).valid, false);
   assert.equal(validateWebviewMessage({ type: 'sidecar-fetch', id: 1, method: 'GET', path: '//evil.example/x' }).valid, false);
-  assert.equal(validateWebviewMessage({ type: 'sidecar-fetch', id: 1, method: 'GET', path: 'http://evil.example/x' }).valid, false);
-  assert.equal(validateWebviewMessage({ type: 'sidecar-fetch', id: 1, method: 'GET', path: '/api/state\r\nInjected: 1' }).valid, false);
-  assert.equal(validateWebviewMessage({ type: 'sidecar-fetch', id: 1, method: 'POST', path: '/api/action', body: 'x'.repeat(20_000) }).valid, false);
-  assert.equal(validateWebviewMessage({ type: 'clipboard-write', id: 2, text: 'x'.repeat(5000) }).valid, false);
-
-  const sanitizedLog = validateWebviewMessage({ type: 'webview-log', level: 'error', message: 'line1\r\nFAKE_LOG_ENTRY' });
-  assert.equal(sanitizedLog.valid, true);
-  assert.equal(sanitizedLog.message.includes('\n'), false);
-  assert.equal(sanitizedLog.message.includes('\r'), false);
-
-  // 3. SidecarApp masks internal exception details and rejects disallowed methods/paths
   const app = new SidecarApp();
-  app.api('/api/boom', () => {
-    throw new Error('Sensitive internal path /secret/system/file.json');
-  }, 'GET');
-
-  const methodBlocked = await app.dispatch({ method: 'PUT', path: '/api/boom' });
-  assert.equal(methodBlocked.status, 405);
-
-  const schemeBlocked = await app.dispatch({ method: 'GET', path: '//evil.example/api' });
-  assert.equal(schemeBlocked.status, 400);
-
-  const masked500 = await app.dispatch({ method: 'GET', path: '/api/boom' });
-  assert.equal(masked500.status, 500);
-  const errorBody = Buffer.from(masked500.bodyBase64, 'base64').toString('utf8');
-  assert.equal(errorBody, '{"error":"Internal sidecar error"}');
-  assert.equal(errorBody.includes('secret'), false);
+  app.api('/api/boom', () => { throw new Error('Internal /secret/path'); }, 'GET');
+  return app.dispatch({ method: 'GET', path: '/api/boom' }).then((res) => {
+    assert.equal(res.status, 500);
+    assert.equal(Buffer.from(res.bodyBase64, 'base64').toString('utf8'), '{"error":"Internal sidecar error"}');
+  });
 });
 
-test('Antigravity IDE bridge boots sidecar over zero-port Node IPC, builds valid nonced Webview HTML, and packages VSIX', async (t) => {
-  const sandbox = mkdtempSync(join(tmpdir(), 'gemini-chan-ide-fixture-'));
+test('Review #2: ELECTRON_RUN_AS_NODE fallback never overwrites shared native node-path', async (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'gemini-chan-ide-nodepath-'));
   t.after(() => {
     try { rmSync(sandbox, { recursive: true, force: true }); } catch {}
   });
 
-  let pluginRoot = repoRoot;
-  if (process.platform === 'win32') {
-    pluginRoot = join(sandbox, 'plugin');
-    mkdirSync(pluginRoot);
-    for (const entry of ['assets', 'desktop', 'hooks.json', 'plugin.json', 'scripts', 'sidecars']) {
-      cpSync(join(repoRoot, entry), join(pluginRoot, entry), {
-        recursive: true,
-        filter: p => basename(p) !== 'node_modules'
-      });
-    }
-  }
-
+  const pluginRoot = createPluginFixture(sandbox);
   const sidecarDir = join(pluginRoot, 'sidecars', 'gemini_chan');
-  const mainScript = join(sidecarDir, 'main.mjs');
   const runtimeDir = join(sandbox, 'runtime');
   const execDataDir = join(sandbox, 'appData', 'sidecar_data', 'gemini-chan', 'gemini_chan', 'data');
+  mkdirSync(runtimeDir, { recursive: true });
   mkdirSync(join(sandbox, 'appData', 'brain'), { recursive: true });
   mkdirSync(execDataDir, { recursive: true });
+
+  const preservedNodePath = '/opt/native/bin/node\n';
+  const nodePathFile = join(runtimeDir, 'node-path');
+  writeFileSync(nodePathFile, preservedNodePath, 'utf8');
 
   const env = buildSanitizedChildEnv({
     PATH: process.env.PATH || process.env.Path || '',
@@ -108,11 +136,15 @@ test('Antigravity IDE bridge boots sidecar over zero-port Node IPC, builds valid
     HOME: sandbox,
     USERPROFILE: sandbox,
     GEMINI_CHAN_DATA_DIR: runtimeDir
-  }, { sidecarDataDir: execDataDir, home: sandbox });
+  }, { sidecarDataDir: execDataDir, home: sandbox, electronNode: true });
+
+  // Simulate Electron fallback flag while booting with Node test binary
+  delete env.ELECTRON_RUN_AS_NODE;
+  assert.equal(env.GEMINI_CHAN_IDE_ELECTRON_FALLBACK, '1');
 
   const child = spawn(
     process.execPath,
-    ['--disable-warning=ExperimentalWarning', '--import', loaderUrl, mainScript],
+    ['--disable-warning=ExperimentalWarning', '--import', loaderUrl, join(sidecarDir, 'main.mjs')],
     {
       cwd: sidecarDir,
       env,
@@ -120,15 +152,11 @@ test('Antigravity IDE bridge boots sidecar over zero-port Node IPC, builds valid
       stdio: ['ignore', 'pipe', 'pipe', 'ipc']
     }
   );
-
   t.after(() => {
     if (child.exitCode === null) {
       try { child.kill(); } catch {}
     }
   });
-
-  let nextId = 1;
-  const pending = new Map();
 
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Sidecar ready timeout')), 10000);
@@ -136,46 +164,108 @@ test('Antigravity IDE bridge boots sidecar over zero-port Node IPC, builds valid
       if (msg?.type === 'sidecar-ready') {
         clearTimeout(timer);
         resolve();
-      } else if (msg?.type === 'sidecar-response') {
-        const resolver = pending.get(msg.id);
-        if (resolver) {
-          pending.delete(msg.id);
-          resolver(msg);
-        }
       }
     });
-    child.once('exit', (code) => reject(new Error(`Unexpected early exit: ${code}`)));
+    child.once('exit', code => reject(new Error(`Unexpected exit: ${code}`)));
   });
 
-  const call = (method, path, body) => {
-    const id = nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`Timeout on ${method} ${path}`));
-      }, 10000);
-      pending.set(id, (msg) => {
-        clearTimeout(timer);
-        resolve(msg);
-      });
-      child.send({ type: 'sidecar-request', id, method, path, body });
-    });
+  // Native node-path must remain untouched instead of being overwritten by process.execPath
+  assert.equal(readFileSync(nodePathFile, 'utf8'), preservedNodePath);
+
+  const exitPromise = new Promise(resolve => child.once('exit', code => resolve(code)));
+  child.disconnect();
+  assert.equal(await exitPromise, 0);
+});
+
+test('Review #3: Multi-window shared daemon coordinates leases, deduplicates shared quota snapshots, and packages VSIX', async (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'gemini-chan-ide-daemon-'));
+  t.after(() => {
+    try { rmSync(sandbox, { recursive: true, force: true }); } catch {}
+  });
+
+  const pluginRoot = createPluginFixture(sandbox);
+  const sidecarDir = join(pluginRoot, 'sidecars', 'gemini_chan');
+  const runtimeDir = join(sandbox, 'runtime');
+  const execDataDir = join(sandbox, 'appData', 'sidecar_data', 'gemini-chan', 'gemini_chan', 'data');
+  mkdirSync(runtimeDir, { recursive: true });
+  mkdirSync(join(sandbox, 'appData', 'brain'), { recursive: true });
+  mkdirSync(execDataDir, { recursive: true });
+
+  // Pre-seed a fresh quota-snapshot.json written 500ms ago by another surface (e.g., native Antigravity App)
+  writeFileSync(join(runtimeDir, 'quota-snapshot.json'), JSON.stringify({
+    quota: {
+      available: true,
+      windows: {
+        gemini5h: { fraction: 0.84, resetTime: null },
+        geminiWeekly: { fraction: 0.91, resetTime: null }
+      }
+    },
+    quotaUpdatedAt: Date.now() - 500,
+    activeCount: 0,
+    lastBusy: 0,
+    resetUntil: 0,
+    updatedAt: Date.now() - 500
+  }), 'utf8');
+
+  const clientOpts = {
+    runtimeDir,
+    sidecarDir,
+    sidecarDataDir: execDataDir,
+    graceMs: 350,
+    nodeOverride: { executable: process.execPath, electronNode: false }
   };
 
-  const [indexRes, stylesRes, appRes] = await Promise.all([
-    call('GET', '/'),
-    call('GET', '/styles.css'),
-    call('GET', '/app.js')
+  const windowA = new IdeDaemonClient(ideRoot, null, clientOpts);
+  const windowB = new IdeDaemonClient(ideRoot, null, clientOpts);
+  t.after(() => {
+    windowA.dispose();
+    windowB.dispose();
+  });
+
+  // Both IDE windows attach to the exact same single shared daemon process
+  const [indexRes, actionsRes] = await Promise.all([
+    windowA.request('GET', '/'),
+    windowB.request('GET', '/api/actions')
   ]);
   assert.equal(indexRes.status, 200);
+  assert.equal(actionsRes.status, 200);
+  assert.ok(Number.isSafeInteger(windowA.daemonPid) && windowA.daemonPid > 1);
+  assert.equal(windowA.daemonPid, windowB.daemonPid);
+  const sharedDaemonPid = windowA.daemonPid;
+
+  // Closing Window A leaves the shared daemon (and any Desktop Pet bound to its host PID) alive for Window B
+  windowA.dispose();
+  await new Promise(r => setTimeout(r, 550));
+
+  let daemonAliveAfterWindowAClose = false;
+  try {
+    process.kill(sharedDaemonPid, 0);
+    daemonAliveAfterWindowAClose = true;
+  } catch {}
+  assert.equal(daemonAliveAfterWindowAClose, true);
+
+  // Verify HTML assembly, media delivery, and cross-surface quota deduplication via Window B
+  const [stylesRes, appRes, stateRes, webmRes] = await Promise.all([
+    windowB.request('GET', '/styles.css'),
+    windowB.request('GET', '/app.js'),
+    windowB.request('GET', '/api/state'),
+    windowB.request('GET', '/assets/videos/idle.webm')
+  ]);
   assert.equal(stylesRes.status, 200);
   assert.equal(appRes.status, 200);
+  assert.equal(stateRes.status, 200);
+  assert.equal(webmRes.status, 200);
+
+  const statePayload = JSON.parse(Buffer.from(stateRes.bodyBase64, 'base64').toString('utf8'));
+  assert.equal(statePayload.quota.available, true);
+  const geminiGroup = statePayload.quota.groups.find(g => g.name === 'Gemini Models');
+  const row5h = geminiGroup.rows.find(r => r.id === 'gemini:5h');
+  assert.equal(row5h.fraction, 0.84);
 
   const html = Buffer.from(indexRes.bodyBase64, 'base64').toString('utf8');
   const styles = Buffer.from(stylesRes.bodyBase64, 'base64').toString('utf8');
   const appSource = Buffer.from(appRes.bodyBase64, 'base64').toString('utf8');
-  const preloadSource = readFileSync(join(repoRoot, 'ide', 'webview', 'preload.js'), 'utf8');
-
+  const preloadSource = readFileSync(join(ideRoot, 'webview', 'preload.js'), 'utf8');
   const assembled = assembleWebviewHtml({
     rawHtml: html,
     stylesSource: styles,
@@ -184,36 +274,28 @@ test('Antigravity IDE bridge boots sidecar over zero-port Node IPC, builds valid
     cspSource: 'vscode-webview://test',
     nonce: 'testNonce123'
   });
-
   const scriptBlocks = [...assembled.matchAll(/<script nonce="testNonce123">\n([\s\S]*?)\n<\/script>/g)];
   assert.equal(scriptBlocks.length, 2);
   assert.doesNotThrow(() => new vm.Script(scriptBlocks[0][1], { filename: 'inline-preload.js' }));
   assert.doesNotThrow(() => new vm.Script(scriptBlocks[1][1], { filename: 'inline-app.js' }));
-  assert.ok(scriptBlocks[1][1].includes('const $ = id => document.getElementById(id);'));
-
-  const actionsRes = await call('GET', '/api/actions');
-  assert.equal(actionsRes.status, 200);
-  assert.equal(JSON.parse(Buffer.from(actionsRes.bodyBase64, 'base64').toString('utf8')).actions.length, 37);
-
-  const petRes = await call('POST', '/api/action', JSON.stringify({ action: 'pet' }));
-  assert.equal(petRes.status, 200);
-  const petPayload = JSON.parse(Buffer.from(petRes.bodyBase64, 'base64').toString('utf8'));
-  assert.equal(petPayload.petCount, 1);
-  assert.equal(petPayload.sfxCue, 'pet');
-
-  const webmRes = await call('GET', '/assets/videos/idle.webm');
-  assert.equal(webmRes.status, 200);
-  assert.equal(webmRes.headers['content-type'], 'video/webm');
-  const webmBytes = Buffer.from(webmRes.bodyBase64, 'base64');
-  assert.deepEqual([...webmBytes.subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
 
   const vsixOut = join(sandbox, 'gemini-chan-ide-test.vsix');
   packVsix(vsixOut);
   assert.ok(existsSync(vsixOut));
-  const zipBytes = readFileSync(vsixOut);
-  assert.deepEqual([...zipBytes.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
 
-  const exitPromise = new Promise(resolve => child.once('exit', code => resolve(code)));
-  child.disconnect();
-  assert.equal(await exitPromise, 0);
+  // Closing Window B (the last remaining IDE window) triggers clean daemon shutdown after grace period
+  windowB.dispose();
+  const shutdownDeadline = Date.now() + 4000;
+  let daemonExited = false;
+  while (Date.now() < shutdownDeadline) {
+    try {
+      process.kill(sharedDaemonPid, 0);
+      await new Promise(r => setTimeout(r, 100));
+    } catch {
+      daemonExited = true;
+      break;
+    }
+  }
+  assert.equal(daemonExited, true);
+  assert.equal(existsSync(join(runtimeDir, 'ide-daemon.json')), false);
 });

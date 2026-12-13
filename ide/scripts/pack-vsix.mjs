@@ -140,6 +140,7 @@ export function packVsix(outPath = join(ideRoot, `${pkg.name}-${pkg.version}.vsi
     'package.json',
     'extension.js',
     'media/gemini-chan-activity.svg',
+    'runtime/ide-daemon.mjs',
     'runtime/register-loader.mjs',
     'runtime/loader-hooks.mjs',
     'runtime/sidecar-sdk.mjs',

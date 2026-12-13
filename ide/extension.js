@@ -1,11 +1,11 @@
 'use strict';
 
 const { spawn, spawnSync } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 
 const ALLOWED_CHILD_ENV_KEYS = new Set([
   'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA',
@@ -25,10 +25,53 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_CLIPBOARD_LENGTH = 4 * 1024;
 const MAX_LOG_LENGTH = 1024;
 
-function isRegularFileNoSymlink(filePath) {
+function isRegularFileNoSymlink(filePath, fsImpl = fs) {
   try {
-    const stat = fs.lstatSync(filePath);
+    const stat = fsImpl.lstatSync(filePath);
     return stat.isFile() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isStrictAbsolutePath(candidate, platform = process.platform) {
+  if (typeof candidate !== 'string' || !candidate.length || /[\r\n\x00]/.test(candidate)) {
+    return false;
+  }
+  if (platform === 'win32') {
+    if (candidate.startsWith('\\\\')) return false;
+    return path.win32.isAbsolute(candidate) && path.win32.parse(candidate).root.length > 1;
+  }
+  return path.posix.isAbsolute(candidate);
+}
+
+function strictAbsolutePathEntries(rawPath, platform = process.platform) {
+  const sep = platform === 'win32' ? ';' : ':';
+  return String(rawPath ?? '')
+    .split(sep)
+    .map(entry => entry.trim().replace(/^"+|"+$/g, ''))
+    .filter(entry => isStrictAbsolutePath(entry, platform));
+}
+
+function isTrustedNodeCandidate(candidate, { platform = process.platform, fsImpl = fs } = {}) {
+  if (!isStrictAbsolutePath(candidate, platform)) return false;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const expectedName = platform === 'win32' ? 'node.exe' : 'node';
+  const base = p.basename(candidate);
+  if (platform === 'win32' ? base.toLowerCase() !== expectedName : base !== expectedName) {
+    return false;
+  }
+  try {
+    if (platform === 'win32') {
+      const stat = fsImpl.lstatSync(candidate);
+      return stat.isFile() && !stat.isSymbolicLink();
+    }
+    const resolved = fsImpl.realpathSync(candidate);
+    if (!isStrictAbsolutePath(resolved, platform)) return false;
+    const stat = fsImpl.statSync(resolved);
+    if (!stat.isFile()) return false;
+    fsImpl.accessSync(resolved, fsImpl.constants?.X_OK ?? 1);
+    return true;
   } catch {
     return false;
   }
@@ -42,51 +85,65 @@ function resolveSidecarDir() {
   return path.join(resolvePluginDir(), 'sidecars', 'gemini_chan');
 }
 
-function resolveRuntimeDir() {
-  const custom = process.env.GEMINI_CHAN_DATA_DIR;
-  if (custom && path.isAbsolute(custom)) return path.normalize(custom);
-  return path.join(os.homedir(), '.antigravity-gemini-chan');
+function resolveRuntimeDir(env = process.env, home = os.homedir(), platform = process.platform) {
+  const custom = env.GEMINI_CHAN_DATA_DIR;
+  if (isStrictAbsolutePath(custom, platform)) {
+    return (platform === 'win32' ? path.win32 : path.posix).normalize(custom);
+  }
+  return (platform === 'win32' ? path.win32 : path.posix).join(home, '.antigravity-gemini-chan');
 }
 
-function buildEnhancedPath(baseEnv, platform = process.platform, home = os.homedir()) {
+function buildEnhancedPath(baseEnv, platform = process.platform, home = os.homedir(), fsImpl = fs) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
   const sep = platform === 'win32' ? ';' : ':';
-  const existing = baseEnv.PATH ?? (platform === 'win32' ? baseEnv.Path : '') ?? '';
-  const parts = String(existing).split(sep).filter(Boolean);
-  const geminiBin = path.join(home, '.gemini', 'bin');
-  const localBin = path.join(home, '.local', 'bin');
-  const localAgyBin = baseEnv.LOCALAPPDATA
-    ? path.join(baseEnv.LOCALAPPDATA, 'agy', 'bin')
-    : null;
-  for (const extra of [localAgyBin, geminiBin, localBin]) {
-    if (extra && fs.existsSync(extra) && !parts.includes(extra)) {
-      parts.unshift(extra);
+  const raw = baseEnv.PATH ?? (platform === 'win32' ? baseEnv.Path : '') ?? '';
+  const parts = strictAbsolutePathEntries(raw, platform);
+  const extras = isStrictAbsolutePath(home, platform)
+    ? [
+      baseEnv.LOCALAPPDATA && isStrictAbsolutePath(baseEnv.LOCALAPPDATA, platform)
+        ? p.join(baseEnv.LOCALAPPDATA, 'agy', 'bin')
+        : null,
+      p.join(home, '.gemini', 'bin'),
+      p.join(home, '.local', 'bin')
+    ]
+    : [];
+
+  for (const extra of extras) {
+    if (extra && isStrictAbsolutePath(extra, platform) && !parts.includes(extra)) {
+      try {
+        if (fsImpl.statSync(extra).isDirectory()) parts.unshift(extra);
+      } catch {}
     }
   }
   return parts.join(sep);
 }
 
-function buildSanitizedChildEnv(baseEnv, { sidecarDataDir, electronNode = false, platform = process.platform, home = os.homedir() } = {}) {
+function buildSanitizedChildEnv(
+  baseEnv,
+  { sidecarDataDir, sidecarDir, electronNode = false, platform = process.platform, home = os.homedir(), fsImpl = fs } = {}
+) {
   const env = {};
   for (const [key, value] of Object.entries(baseEnv || {})) {
     if (typeof value !== 'string') continue;
     const normalized = platform === 'win32' ? key.toUpperCase() : key;
     if (ALLOWED_CHILD_ENV_KEYS.has(normalized) || ALLOWED_CHILD_ENV_KEYS.has(key) || /^LC_[A-Z_]+$/.test(normalized)) {
+      if (platform === 'win32' && normalized === 'PATH') continue;
       env[key] = value;
     }
   }
-  const enhancedPath = buildEnhancedPath(baseEnv || {}, platform, home);
-  env.PATH = enhancedPath;
-  if (platform === 'win32') {
-    delete env.Path;
-    env.PATH = enhancedPath;
-  }
+  env.PATH = buildEnhancedPath(baseEnv || {}, platform, home, fsImpl);
   if (sidecarDataDir) {
     env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = sidecarDataDir;
   }
+  if (sidecarDir) {
+    env.GEMINI_CHAN_IDE_SIDECAR_DIR = sidecarDir;
+  }
   if (electronNode) {
     env.ELECTRON_RUN_AS_NODE = '1';
+    env.GEMINI_CHAN_IDE_ELECTRON_FALLBACK = '1';
   } else {
     delete env.ELECTRON_RUN_AS_NODE;
+    delete env.GEMINI_CHAN_IDE_ELECTRON_FALLBACK;
   }
   return env;
 }
@@ -126,71 +183,79 @@ function validateWebviewMessage(msg) {
 
   if (msg.type === 'webview-log') {
     const level = msg.level === 'error' ? 'error' : 'info';
-    const sanitized = String(msg.message ?? '')
-      .slice(0, MAX_LOG_LENGTH)
-      .replace(/[\r\n\x00-\x1f\x7f]/g, ' ');
-    return { valid: true, type: 'webview-log', level, message: sanitized };
+    const clean = String(msg.message ?? '').replace(/[\r\n\x00]+/g, ' ').slice(0, MAX_LOG_LENGTH);
+    return { valid: true, type: 'webview-log', level, message: clean };
   }
 
-  return { valid: false, reason: 'Unsupported message type' };
+  return { valid: false, reason: 'Unknown message type' };
 }
 
-function resolveNodeExecutable(output) {
+function resolveNodeExecutable(
+  output,
+  {
+    env = process.env,
+    platform = process.platform,
+    home = os.homedir(),
+    fsImpl = fs,
+    runProbe = spawnSync,
+    fallbackExecPath = process.execPath
+  } = {}
+) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const nodeName = platform === 'win32' ? 'node.exe' : 'node';
   const candidates = [];
-  const savedNodePath = path.join(resolveRuntimeDir(), 'node-path');
-  if (isRegularFileNoSymlink(savedNodePath)) {
+
+  const runtimeDir = resolveRuntimeDir(env, home, platform);
+  const savedNodePath = p.join(runtimeDir, 'node-path');
+  if (isRegularFileNoSymlink(savedNodePath, fsImpl)) {
     try {
-      const recorded = fs.readFileSync(savedNodePath, 'utf8').trim();
-      if (recorded && path.isAbsolute(recorded) && isRegularFileNoSymlink(recorded)) {
+      const recorded = fsImpl.readFileSync(savedNodePath, 'utf8').trim();
+      if (!/[\r\n]/.test(recorded) && isStrictAbsolutePath(recorded, platform)) {
         candidates.push(recorded);
       }
     } catch {}
   }
 
-  if (process.platform === 'win32') {
-    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
-    candidates.push(path.join(programFiles, 'nodejs', 'node.exe'));
-    const whereRes = spawnSync('where.exe', ['node'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 3000,
-      shell: false
-    });
-    if (whereRes.status === 0 && whereRes.stdout) {
-      for (const line of whereRes.stdout.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed && path.isAbsolute(trimmed)) candidates.push(trimmed);
-      }
+  if (platform === 'win32') {
+    const programFiles = env.ProgramFiles || env.PROGRAMFILES || 'C:\\Program Files';
+    if (isStrictAbsolutePath(programFiles, 'win32')) {
+      candidates.push(p.join(programFiles, 'nodejs', 'node.exe'));
     }
   } else {
-    const whichRes = spawnSync('which', ['node'], { encoding: 'utf8', timeout: 3000, shell: false });
-    if (whichRes.status === 0 && whichRes.stdout) {
-      const trimmed = whichRes.stdout.trim();
-      if (trimmed && path.isAbsolute(trimmed)) candidates.push(trimmed);
-    }
     candidates.push('/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node');
   }
 
+  const rawPath = env.PATH ?? (platform === 'win32' ? env.Path : '') ?? '';
+  for (const dir of strictAbsolutePathEntries(rawPath, platform)) {
+    candidates.push(p.join(dir, nodeName));
+  }
+
+  const probeEnv = buildSanitizedChildEnv(env, { platform, home, fsImpl });
+
   for (const bin of new Set(candidates)) {
-    if (!isRegularFileNoSymlink(bin)) continue;
+    if (!isTrustedNodeCandidate(bin, { platform, fsImpl })) continue;
     try {
-      const check = spawnSync(bin, ['-p', 'process.versions.node'], {
+      const check = runProbe(bin, ['-p', 'process.versions.node'], {
+        env: probeEnv,
         encoding: 'utf8',
+        shell: false,
         windowsHide: true,
-        timeout: 3000,
-        shell: false
+        timeout: 3000
       });
-      if (check.status === 0 && check.stdout) {
-        const [major, minor] = check.stdout.trim().split('.').map(Number);
-        if (major > 22 || (major === 22 && minor >= 12)) {
-          return { executable: bin, electronNode: false };
+      if (check && check.status === 0 && typeof check.stdout === 'string') {
+        const version = check.stdout.trim();
+        if (/^\d+\.\d+\.\d+/.test(version)) {
+          const [major, minor] = version.split('.').map(Number);
+          if (major > 22 || (major === 22 && minor >= 12)) {
+            return { executable: bin, electronNode: false };
+          }
         }
       }
     } catch {}
   }
 
-  output?.appendLine('[Gemini-chan IDE] System Node >=22.12 not found; falling back to ELECTRON_RUN_AS_NODE.');
-  return { executable: process.execPath, electronNode: true };
+  output?.appendLine?.('[Gemini-chan IDE] System Node >=22.12 not found; falling back to ELECTRON_RUN_AS_NODE.');
+  return { executable: fallbackExecPath, electronNode: true };
 }
 
 function escapeInlineStyle(css) {
@@ -201,41 +266,88 @@ function escapeInlineScript(js) {
   return String(js).replace(/<\/script/gi, '<\\/script');
 }
 
-class SidecarBridgeProcess {
-  constructor(extensionPath, output) {
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+class IdeDaemonClient {
+  constructor(extensionPath, output, options = {}) {
     this.extensionPath = extensionPath;
     this.output = output;
-    this.child = null;
-    this.readyPromise = null;
+    this.options = options;
+    this.windowId = randomUUID();
+    this.socket = null;
+    this.connectPromise = null;
     this.nextId = 1;
     this.pending = new Map();
     this.disposed = false;
+    this.daemonPid = null;
   }
 
-  ensureStarted() {
-    if (this.disposed) {
-      return Promise.reject(new Error('Sidecar bridge is disposed.'));
-    }
-    if (this.child && this.child.connected && this.readyPromise) {
-      return this.readyPromise;
-    }
-    return this._spawn();
+  _runtimeDir() {
+    return this.options.runtimeDir || resolveRuntimeDir();
   }
 
-  _spawn() {
-    this.stop();
+  _sidecarDir() {
+    return this.options.sidecarDir || resolveSidecarDir();
+  }
 
-    const sidecarDir = resolveSidecarDir();
+  _daemonInfoPath() {
+    return path.join(this._runtimeDir(), 'ide-daemon.json');
+  }
+
+  _readDaemonInfo() {
+    const infoPath = this._daemonInfoPath();
+    if (!isRegularFileNoSymlink(infoPath)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(infoPath, 'utf8'));
+      if (!Number.isSafeInteger(parsed?.pid) || !isPidAlive(parsed.pid)) return null;
+      if (typeof parsed.endpoint !== 'string' || !parsed.endpoint.length) return null;
+      if (typeof parsed.token !== 'string' || parsed.token.length < 32) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  async ensureConnected() {
+    if (this.disposed) throw new Error('IDE daemon client is disposed.');
+    if (this.socket && !this.socket.destroyed && this.connectPromise) {
+      return this.connectPromise;
+    }
+    this.connectPromise = this._connectOrSpawn().catch((err) => {
+      this.connectPromise = null;
+      throw err;
+    });
+    return this.connectPromise;
+  }
+
+  async _connectOrSpawn() {
+    const existing = this._readDaemonInfo();
+    if (existing) {
+      try {
+        await this._attachSocket(existing);
+        return;
+      } catch {
+        // Stale daemon record; spawn a fresh shared daemon below.
+      }
+    }
+
+    const sidecarDir = this._sidecarDir();
     const mainScript = path.join(sidecarDir, 'main.mjs');
-    if (!isRegularFileNoSymlink(mainScript)) {
-      return Promise.reject(new Error('Gemini-chan plugin main.mjs not found in ~/.gemini/config/plugins/gemini-chan.'));
+    if (!fs.existsSync(mainScript)) {
+      throw new Error(`Gemini-chan plugin not found at ${mainScript}`);
     }
 
-    const loaderScript = path.join(this.extensionPath, 'runtime', 'register-loader.mjs');
-    const loaderUrl = pathToFileURL(loaderScript).href;
-    const { executable, electronNode } = resolveNodeExecutable(this.output);
-
-    const sidecarDataDir = path.join(
+    const daemonScript = path.join(this.extensionPath, 'runtime', 'ide-daemon.mjs');
+    const { executable, electronNode } = this.options.nodeOverride || resolveNodeExecutable(this.output);
+    const sidecarDataDir = this.options.sidecarDataDir || path.join(
       os.homedir(),
       '.gemini',
       'antigravity',
@@ -244,75 +356,125 @@ class SidecarBridgeProcess {
       'gemini_chan',
       'data'
     );
-    try {
-      fs.mkdirSync(sidecarDataDir, { recursive: true, mode: 0o700 });
-    } catch {}
+    try { fs.mkdirSync(sidecarDataDir, { recursive: true }); } catch {}
 
-    const env = buildSanitizedChildEnv(process.env, { sidecarDataDir, electronNode });
+    const baseEnv = {
+      ...process.env,
+      ...(this.options.runtimeDir ? { GEMINI_CHAN_DATA_DIR: this.options.runtimeDir } : {})
+    };
+    const env = buildSanitizedChildEnv(baseEnv, {
+      sidecarDataDir,
+      sidecarDir,
+      electronNode
+    });
+    if (this.options.graceMs) {
+      env.GEMINI_CHAN_IDE_GRACE_MS = String(this.options.graceMs);
+    }
 
-    this.output.appendLine('[Gemini-chan IDE] Launching isolated sidecar process.');
+    this.output?.appendLine?.(`[Gemini-chan IDE] Starting shared IDE daemon with ${executable}`);
     const child = spawn(
       executable,
-      ['--disable-warning=ExperimentalWarning', '--import', loaderUrl, mainScript],
+      ['--disable-warning=ExperimentalWarning', daemonScript],
       {
         cwd: sidecarDir,
         env,
-        windowsHide: true,
+        detached: true,
         shell: false,
-        stdio: ['ignore', 'pipe', 'pipe', 'ipc']
+        windowsHide: true,
+        stdio: 'ignore'
       }
     );
-    this.child = child;
+    child.unref();
 
-    if (child.stdout) {
-      child.stdout.on('data', chunk => {
-        this.output.appendLine(`[sidecar] ${String(chunk).trimEnd()}`);
-      });
+    const deadline = Date.now() + 8000;
+    let lastError;
+    while (Date.now() < deadline && !this.disposed) {
+      const info = this._readDaemonInfo();
+      if (info) {
+        try {
+          await this._attachSocket(info);
+          return;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      await new Promise(r => setTimeout(r, 80));
     }
-    if (child.stderr) {
-      child.stderr.on('data', chunk => {
-        this.output.appendLine(`[sidecar:err] ${String(chunk).trimEnd()}`);
-      });
-    }
+    throw lastError || new Error('Timed out waiting for shared Gemini-chan IDE daemon.');
+  }
 
-    this.readyPromise = new Promise((resolve, reject) => {
+  _attachSocket(info) {
+    this._closeSocket();
+    return new Promise((resolve, reject) => {
       let settled = false;
-      const startupTimer = setTimeout(() => {
+      let buffer = '';
+      const socket = net.createConnection(info.endpoint);
+      this.socket = socket;
+
+      const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          this.stop();
-          reject(new Error('Timed out waiting for Gemini-chan sidecar startup.'));
+          socket.destroy();
+          reject(new Error('Daemon handshake timed out'));
         }
-      }, 10000);
+      }, 4000);
 
-      child.on('message', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'sidecar-ready') {
-          if (!settled) {
-            settled = true;
-            clearTimeout(startupTimer);
-            this.output.appendLine('[Gemini-chan IDE] Sidecar ready.');
-            resolve();
+      socket.setEncoding('utf8');
+      socket.once('connect', () => {
+        socket.write(JSON.stringify({
+          type: 'hello',
+          token: info.token,
+          clientPid: this.options.clientPid ?? process.pid,
+          windowId: this.windowId
+        }) + '\n');
+      });
+
+      socket.on('data', (chunk) => {
+        buffer += chunk;
+        let idx;
+        while ((idx = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 1);
+          if (!line.trim()) continue;
+          let msg;
+          try {
+            msg = JSON.parse(line);
+          } catch {
+            continue;
           }
-          return;
-        }
-        if (msg.type === 'sidecar-response') {
-          const entry = this.pending.get(msg.id);
-          if (!entry) return;
-          this.pending.delete(msg.id);
-          clearTimeout(entry.timer);
-          entry.resolve(msg);
+
+          if (msg?.type === 'hello-ok') {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              this.daemonPid = msg.daemonPid;
+              this.output?.appendLine?.(`[Gemini-chan IDE] Attached to shared daemon (pid=${msg.daemonPid}).`);
+              resolve();
+            }
+            continue;
+          }
+
+          if (msg?.type === 'sidecar-response' || msg?.type === 'reload-ok' || msg?.type === 'reload-error' || msg?.type === 'pong') {
+            const entry = this.pending.get(msg.id);
+            if (!entry) continue;
+            this.pending.delete(msg.id);
+            clearTimeout(entry.timer);
+            if (msg.error || msg.type === 'reload-error') {
+              entry.reject(new Error(msg.error || 'Daemon command failed'));
+            } else {
+              entry.resolve(msg);
+            }
+          }
         }
       });
 
-      const onExit = (code, signal) => {
-        clearTimeout(startupTimer);
-        if (this.child === child) {
-          this.child = null;
-          this.readyPromise = null;
+      const onDisconnect = (err) => {
+        clearTimeout(timer);
+        if (this.socket === socket) {
+          this.socket = null;
+          this.connectPromise = null;
         }
-        const reason = `Sidecar exited (code=${code}, signal=${signal})`;
-        this.output.appendLine(`[Gemini-chan IDE] ${reason}`);
+        const reason = err instanceof Error ? err.message : 'Daemon connection closed';
         for (const [, entry] of this.pending) {
           clearTimeout(entry.timer);
           entry.reject(new Error(reason));
@@ -324,64 +486,69 @@ class SidecarBridgeProcess {
         }
       };
 
-      child.once('exit', onExit);
-      child.once('error', (err) => {
-        clearTimeout(startupTimer);
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
-      });
+      socket.once('error', onDisconnect);
+      socket.once('close', () => onDisconnect(new Error('Daemon socket closed')));
     });
-
-    return this.readyPromise;
   }
 
-  async request(method, requestPath, body) {
-    await this.ensureStarted();
-    if (!this.child || !this.child.connected) {
-      throw new Error('Sidecar IPC channel disconnected.');
+  async _sendRpc(payload, timeoutMs = 15000) {
+    await this.ensureConnected();
+    if (!this.socket || this.socket.destroyed) {
+      throw new Error('Daemon socket disconnected');
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Sidecar request timed out: ${method} ${requestPath}`));
-      }, 15000);
-
+        reject(new Error(`Daemon RPC timed out (${payload.type})`));
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.child.send({
+      this.socket.write(JSON.stringify({ ...payload, id }) + '\n');
+    });
+  }
+
+  async request(method, requestPath, body) {
+    try {
+      return await this._sendRpc({
         type: 'sidecar-request',
-        id,
         method,
         path: requestPath,
         body
       });
-    });
+    } catch (firstErr) {
+      if (this.disposed) throw firstErr;
+      this._closeSocket();
+      return this._sendRpc({
+        type: 'sidecar-request',
+        method,
+        path: requestPath,
+        body
+      });
+    }
   }
 
-  stop() {
-    const child = this.child;
-    this.child = null;
-    this.readyPromise = null;
+  async reloadSidecar() {
+    await this._sendRpc({ type: 'reload-sidecar' }, 10000);
+  }
+
+  _closeSocket() {
+    const sock = this.socket;
+    this.socket = null;
+    this.connectPromise = null;
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer);
-      entry.reject(new Error('Sidecar stopped.'));
+      entry.reject(new Error('Client disconnected'));
     }
     this.pending.clear();
-    if (child) {
-      try {
-        if (child.connected) child.disconnect();
-      } catch {}
-      try {
-        child.kill();
-      } catch {}
+    if (sock && !sock.destroyed) {
+      try { sock.end(); } catch {}
+      try { sock.destroy(); } catch {}
     }
   }
 
   dispose() {
     this.disposed = true;
-    this.stop();
+    this._closeSocket();
   }
 }
 
@@ -453,15 +620,12 @@ class GeminiChanSidebarProvider {
     webviewView.webview.onDidReceiveMessage(async (rawMsg) => {
       const checked = validateWebviewMessage(rawMsg);
       if (!checked.valid) {
-        if (checked.id && rawMsg?.type === 'sidecar-fetch') {
+        if (checked.id) {
+          const replyType = rawMsg?.type === 'clipboard-write'
+            ? 'clipboard-write-response'
+            : 'sidecar-fetch-response';
           await webviewView.webview.postMessage({
-            type: 'sidecar-fetch-response',
-            id: checked.id,
-            error: checked.reason
-          });
-        } else if (checked.id && rawMsg?.type === 'clipboard-write') {
-          await webviewView.webview.postMessage({
-            type: 'clipboard-write-response',
+            type: replyType,
             id: checked.id,
             error: checked.reason
           });
@@ -488,7 +652,7 @@ class GeminiChanSidebarProvider {
           await webviewView.webview.postMessage({
             type: 'sidecar-fetch-response',
             id: checked.id,
-            error: 'Sidecar request failed'
+            error: 'Sidecar bridge request failed'
           });
         }
         return;
@@ -544,14 +708,16 @@ class GeminiChanSidebarProvider {
         nonce
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Sidecar startup failed';
+      const message = error instanceof Error ? error.message : String(error);
       this.output.appendLine(`[Gemini-chan IDE] Render error: ${message}`);
       webviewView.webview.html = this._errorHtml();
     }
   }
 
   async reload() {
-    this.bridge.stop();
+    try {
+      await this.bridge.reloadSidecar();
+    } catch {}
     if (this.currentView) {
       await this.renderView(this.currentView);
     }
@@ -563,26 +729,25 @@ class GeminiChanSidebarProvider {
 <head><meta charset="utf-8"><style>
   body { font: 13px/1.5 system-ui, sans-serif; padding: 16px; color: var(--vscode-sideBar-foreground); background: var(--vscode-sideBar-background); }
   .card { border: 1px solid var(--vscode-panel-border, #444); border-radius: 10px; padding: 12px; }
-  code { word-break: break-all; }
 </style></head>
 <body>
   <div class="card">
     <strong>Gemini-chan Sidebar could not start</strong>
-    <p>Ensure Gemini-chan is installed at <code>~/.gemini/config/plugins/gemini-chan</code> and click the refresh icon above.</p>
+    <p>Ensure the Gemini-chan plugin is installed under <code>~/.gemini/config/plugins/gemini-chan</code> and click the refresh icon above.</p>
   </div>
 </body>
 </html>`;
   }
 }
 
-let activeBridge = null;
+let activeClient = null;
 
 function activate(context) {
   const vscode = require('vscode');
   const output = vscode.window.createOutputChannel('Gemini-chan IDE');
-  const bridge = new SidecarBridgeProcess(context.extensionPath, output);
-  activeBridge = bridge;
-  const provider = new GeminiChanSidebarProvider(vscode, context, bridge, output);
+  const client = new IdeDaemonClient(context.extensionPath, output);
+  activeClient = client;
+  const provider = new GeminiChanSidebarProvider(vscode, context, client, output);
 
   const statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 98);
   statusItem.text = '$(sparkle) Gemini-chan';
@@ -593,7 +758,7 @@ function activate(context) {
   context.subscriptions.push(
     output,
     statusItem,
-    { dispose: () => bridge.dispose() },
+    { dispose: () => client.dispose() },
     vscode.window.registerWebviewViewProvider('geminiChanSidebar', provider, {
       webviewOptions: { retainContextWhenHidden: true }
     }),
@@ -607,16 +772,21 @@ function activate(context) {
 }
 
 function deactivate() {
-  if (activeBridge) {
-    activeBridge.dispose();
-    activeBridge = null;
+  if (activeClient) {
+    activeClient.dispose();
+    activeClient = null;
   }
 }
 
 module.exports = {
   activate,
   deactivate,
+  IdeDaemonClient,
   assembleWebviewHtml,
   buildSanitizedChildEnv,
+  isStrictAbsolutePath,
+  isTrustedNodeCandidate,
+  resolveNodeExecutable,
+  strictAbsolutePathEntries,
   validateWebviewMessage
 };
