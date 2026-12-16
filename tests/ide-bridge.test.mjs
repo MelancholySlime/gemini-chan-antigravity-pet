@@ -222,16 +222,33 @@ test('Review #3: Multi-window shared daemon coordinates leases, deduplicates sha
     windowB.dispose();
   });
 
-  // Both IDE windows attach to the exact same single shared daemon process
-  const [indexRes, actionsRes] = await Promise.all([
+  // Cold-start renderView() fires 3 concurrent requests on the same fresh client; all 3 must share one connection
+  const [indexRes, stylesWarmRes, appWarmRes] = await Promise.all([
     windowA.request('GET', '/'),
-    windowB.request('GET', '/api/actions')
+    windowA.request('GET', '/styles.css'),
+    windowA.request('GET', '/app.js')
   ]);
   assert.equal(indexRes.status, 200);
+  assert.equal(stylesWarmRes.status, 200);
+  assert.equal(appWarmRes.status, 200);
+
+  // Second IDE window attaches to the exact same single shared daemon process
+  const actionsRes = await windowB.request('GET', '/api/actions');
   assert.equal(actionsRes.status, 200);
   assert.ok(Number.isSafeInteger(windowA.daemonPid) && windowA.daemonPid > 1);
   assert.equal(windowA.daemonPid, windowB.daemonPid);
   const sharedDaemonPid = windowA.daemonPid;
+
+  // v1.2.7 desktop-host.json binds both hostPid and sidecarPid to the long-lived IDE daemon supervisor PID,
+  // and preserves a live foreign host (e.g. concurrent Native Antigravity) across sidecar reloads.
+  const desktopHostFile = join(runtimeDir, 'desktop-host.json');
+  const initialHostRecord = JSON.parse(readFileSync(desktopHostFile, 'utf8'));
+  assert.deepEqual(initialHostRecord, { hostPid: sharedDaemonPid, sidecarPid: sharedDaemonPid });
+
+  writeFileSync(desktopHostFile, JSON.stringify({ hostPid: process.pid, sidecarPid: process.pid }), 'utf8');
+  await windowB.reloadSidecar();
+  const preservedForeignHost = JSON.parse(readFileSync(desktopHostFile, 'utf8'));
+  assert.deepEqual(preservedForeignHost, { hostPid: process.pid, sidecarPid: process.pid });
 
   // Closing Window A leaves the shared daemon (and any Desktop Pet bound to its host PID) alive for Window B
   windowA.dispose();

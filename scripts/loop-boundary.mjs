@@ -30,7 +30,8 @@ export function createLoopBoundary(switchTo) {
         return true;
       }
       if (!moving || immediate || immediateActions.has(target.action.id) || !element ||
-          front.action.id === 'idle' || element.paused || element.ended ||
+          front.action.id === 'idle' || front.action.id === 'dangling' || front.action.id === 'sleeping' ||
+          element.paused || element.ended ||
           !(element.loop || waiting?.element === element)) {
         clear();
         return false;

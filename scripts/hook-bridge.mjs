@@ -1,6 +1,14 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { isConversationId, updateHookState } from './runtime-paths.mjs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createLogger } from '../desktop/logger.mjs';
+import { resolveHookAppDataDir } from './context-engine.mjs';
+import {
+  claimAutoStartAttempt, desktopAutoStartPath, desktopMask, desktopPidPath, desktopRuntimeDir,
+  isConversationId, readUnifiedConfig, updateHookState
+} from './runtime-paths.mjs';
+import { launchDesktopDetached, liveDesktopInstance, recordedDesktopHost } from './desktop-pet.mjs';
 import { hookWorkPhase, toolWorkPhase, workPoseMs } from './pose-scheduler.mjs';
 
 const errorMs = 3200;
@@ -20,9 +28,10 @@ function nextState(payload, previous, now) {
   const id = payload.conversationId ?? payload.conversation_id;
   const conversationId = isConversationId(id) ? id : null;
   const eventId = randomUUID();
-  const contextActivity = conversationId && contextEvents.has(event)
-    ? { conversationId, updatedAt: now, eventId } : previous?.contextActivity;
   const old = previous?.conversationId === conversationId ? previous : null;
+  const appDataDir = resolveHookAppDataDir(payload) ?? old?.appDataDir ?? null;
+  const contextActivity = conversationId && contextEvents.has(event)
+    ? { conversationId, updatedAt: now, eventId, ...(appDataDir && { appDataDir }) } : previous?.contextActivity;
   const rawTool = payload.toolCall?.name;
   const tool = typeof rawTool === 'string' && /^[\w.:/-]{1,160}$/.test(rawTool)
     ? rawTool.toLowerCase().replace(/^(?:client:|mcp:[^:]+:|default_api:|cortex_step_type_)+/, '') : null;
@@ -33,7 +42,7 @@ function nextState(payload, previous, now) {
   const stopReason = String(payload.terminationReason || '').toUpperCase()
     .replace(/^EXECUTOR_TERMINATION_REASON_/, '');
   const state = {
-    conversationId, contextActivity, event, state: 'idle', tool: null, updatedAt: now, eventId,
+    conversationId, ...(appDataDir && { appDataDir }), contextActivity, event, state: 'idle', tool: null, updatedAt: now, eventId,
     turnId: old?.turnId ?? null,
     turnStartedAt: old?.turnStartedAt ?? null,
     turnToolCount: old?.turnToolCount ?? 0,
@@ -98,14 +107,54 @@ function nextState(payload, previous, now) {
   }
 }
 
-// Observer only. Stdin is consumed but prompt text, tool args and results
-// are never persisted, and every execution exits without stdout.
-try {
-  const payload = JSON.parse(readFileSync(0, 'utf8'));
-  if (contextEvents.has(payload.hookEventName)) {
-    const now = Date.now();
-    updateHookState(payload.conversationId ?? payload.conversation_id, previous => nextState(payload, previous, now), now);
+export function maybeAutoStartDesktop(event, now = Date.now(), {
+  env = process.env, configPath, autoStartPath = desktopAutoStartPath, pidPath = desktopPidPath,
+  sibling = fileURLToPath(new URL('../desktop/', import.meta.url)),
+  launcher = launchDesktopDetached, signal = process.kill, onError, hostPid, hostPath,
+  platform = process.platform
+} = {}) {
+  if (event !== 'SessionStart' && event !== 'PreInvocation') return false;
+  if (env.GEMINI_CHAN_DISABLE_AUTOSTART === '1') return false;
+  const config = readUnifiedConfig(configPath);
+  if (!config.autoStartDesktop || desktopMask(config) === 0) return false;
+  if (liveDesktopInstance(pidPath, signal)) return false;
+  // On Windows, hooks run under a short-lived cmd.exe, so bind to the host recorded by the sidecar.
+  // Skip auto-start if no live host is recorded yet (the sidecar will launch the pet on startup).
+  const host = hostPid ?? (platform === 'win32' ? recordedDesktopHost(hostPath, signal) : process.ppid);
+  if (!host) return false;
+  if (!claimAutoStartAttempt(autoStartPath, now, undefined, {
+    signal, currentHostPid: host, respectDismissal: true,
+    dismissGuardMs: event === 'SessionStart' ? 5000 : 0
+  })) return false;
+  // Bind the pet to the Antigravity host so its watchdog exits the Electron
+  // window if the host dies. The hook process is short-lived, so its own PID
+  // would be a poor parent.
+  return launcher(sibling, {
+    pidPath, signal, hostPid: host,
+    onError: onError ?? createLogger(join(dirname(desktopRuntimeDir), 'desktop.log'))
+  });
+}
+
+const isDirectCli = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
   }
-} catch {
-  // Hooks remain silent even when input is invalid or storage is unavailable.
+})();
+
+if (isDirectCli) {
+  // Observer only. Stdin is consumed but prompt text, tool args and results
+  // are never persisted, and every execution exits without stdout.
+  try {
+    const payload = JSON.parse(readFileSync(0, 'utf8'));
+    if (contextEvents.has(payload.hookEventName)) {
+      const now = Date.now();
+      updateHookState(payload.conversationId ?? payload.conversation_id, previous => nextState(payload, previous, now), now);
+      try { maybeAutoStartDesktop(payload.hookEventName, now); } catch {}
+    }
+  } catch {
+    // Hooks remain silent even when input is invalid or storage is unavailable.
+  }
 }

@@ -100,13 +100,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-ide.ps1
 
 After the installer completes, press **Ctrl+Shift+P** (**⌘⇧P** on macOS) in Antigravity IDE, run **Developer: Reload Window**, and click the **✦ Gemini-chan** icon on the Activity Bar or bottom Status Bar.
 
-> **Windows animation tip:** If Gemini-chan renders statically without movement, Windows **Animation effects** may be turned off (`prefers-reduced-motion: reduce`). Open **Settings → General → Ignore Reduced Motion** in Gemini-chan's panel to enable full WebM playback.
-
 ### Update reminders
 
 Gemini-chan checks the public GitHub Releases API for a newer stable version. This read-only request uses zero credentials, and the shared local cache limits automatic checks to once every 24 hours. Use **Settings → Sidebar → Check for updates** to turn off automatic checks and hide the banner. **Check now** bypasses the cache, including when automatic checks are off.
 
 The banner lets you copy the update command, open the release notes, or ignore the displayed version until a higher version is released. On Windows, run the copied command in PowerShell from the original repository checkout.
+
+### Troubleshooting
+
+If Gemini-chan stays still on Windows, system **Animation effects** may be off (`prefers-reduced-motion: reduce`). In Gemini-chan’s sidebar, turn on **Settings → General → Ignore Reduced Motion** to enable WebM playback.
 
 ## Desktop Floating Pet (Electron)
 
@@ -116,9 +118,17 @@ Use **Copy desktop install command** in the sidebar when Electron is missing. Pa
 node scripts/setup-desktop.mjs
 ```
 
+### Headless CLI & ACP Hosts (e.g. `agy` CLI, T3 Code)
+
+You can also run the desktop pet without opening the Antigravity IDE sidebar — for example with `agy` CLI in a terminal or headless ACP clients such as **T3 Code**:
+
+- **Hook registration**: `./scripts/install.sh` (or `node scripts/install.mjs`) automatically merges `gemini-chan` into any existing T3 Code Antigravity provider `plugins.json` without duplicating assets (leaving machines without `~/.t3` untouched). For custom ACP config directories, run `node scripts/install.mjs --register-config /path/to/config`.
+- **Command-line control**: Run `node scripts/start-desktop.mjs` (`start | stop | toggle | status`, or `npm run desktop`) to launch or stop the floating pet from a terminal, or enable **Auto-Start with Antigravity** in the right-click menu.
+
 ### Controls & Shortcuts
 
 - Click **Desktop Pet** (**桌宠** in Chinese) in the Gemini-chan sidebar to pause or restore the desktop overlay. If only the rings are visible, the first click shows Gemini-chan alongside the rings.
+- **Auto-Start with Antigravity** is opt-in (off by default). Enable it in **Settings → Desktop Display** or the desktop right-click menu to launch the desktop pet on session start or when the sidebar opens; the pet is bound to the Antigravity process and exits with it. **Close All Desktop Windows** pauses auto-start until the next session or an Antigravity restart.
 - Press **⌘⇧G** on macOS or **Ctrl+Shift+G** on Windows/Linux to toggle visibility while running, or use the system tray menu to hide, show, or quit.
 - A desktop pet launched from the sidebar exits automatically when Antigravity closes. For local development, run `npm install` inside `desktop/`. If the Electron binary is missing, run `node node_modules/electron/install.js`, then start with `npm start`.
 - The pet and both rings save independent positions in `unified-config.json` under the shared runtime directory. On Linux, use a composited X11 session or XWayland with a system tray.
@@ -134,7 +144,7 @@ node scripts/setup-desktop.mjs
 
 Both rings are 52 CSS pixels across at normal size. Each shows one main reading above a short localized label. Opening a detail card closes the other ring’s card.
 
-- **Quota Ring:** Click any weekly or 5-hour row in the sidebar's **Model Quotas** card (or pick a group and period under **Quota Ring** in the desktop menu) to bind the desktop ring. The sidecar reads quota for the account signed in to the Antigravity CLI via `agy usage --json`, with `agy -p /usage --output-format json` for older CLIs that reject the usage subcommand. Click the ring to open the model quota card and refresh. It also refreshes on startup, when a turn stops, on manual refresh, and every 15 minutes. If a refresh fails, the last successful reading stays visible for up to 20 minutes after it was fetched. The sidecar checks the [default CLI install location](https://antigravity.google/docs/cli/tutorial/) first, followed by absolute directories on its `PATH` (and `%USERPROFILE%\.gemini\bin` on Windows).
+- **Quota Ring:** Click any weekly or 5-hour row in the sidebar's **Model Quotas** card (or pick a group and period under **Quota Ring** in the desktop menu) to bind the desktop ring. The sidecar reads quota for the account signed in to the Antigravity CLI via `agy usage --json`, with `agy -p /usage --output-format json` for older CLIs that reject the usage subcommand. Click the ring to open the model quota card and refresh. It also refreshes on startup, when a turn stops, on manual refresh, and every 15 minutes. If a refresh fails, the last successful reading stays visible for up to 20 minutes after it was fetched. The sidecar checks the [default CLI install location](https://antigravity.google/docs/cli/tutorial/) first, followed by absolute directories on its `PATH`, and finally `%USERPROFILE%\.gemini\bin\agy.exe` on Windows.
 - **Context (CTX) Ring:** The sidebar **Context** card shows the current model, category breakdown, cache hit rate, and capacity, with a **CTX** toggle for the desktop ring. Choose percentage or tokens as the main Context reading in **Settings**. Its detail card and tooltip show the token count and limit, percentage, cache hit rate, and four colored categories. CTX tracks the active sidebar conversation locally (including empty sessions at `0 / 512k`) and falls back to the latest local transcript until a sidebar reports one. Use **Settings → Sidebar** to hide either card or all desktop overlay controls independently.
 
 ### Interactions, Toys & Idle Rhythm

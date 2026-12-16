@@ -7,6 +7,22 @@ const NODE_PATH_GUARD_SNIPPET = `export function writeAtomic(path, value) {
     return;
   }`;
 
+const RECORD_DESKTOP_HOST_TARGET = 'export function recordDesktopHost(path = desktopHostPath, { hostPid = process.ppid, sidecarPid = process.pid } = {}) {';
+
+const DESKTOP_HOST_GUARD_SNIPPET = `function _gcHostPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid > 0x7fffffff) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
+}
+
+export function recordDesktopHost(path = desktopHostPath, { hostPid = process.ppid, sidecarPid = process.pid } = {}) {
+  const _existing = readJson(path);
+  if (_gcHostPidAlive(_existing?.hostPid) && _gcHostPidAlive(_existing?.sidecarPid) && _existing.hostPid !== hostPid) {
+    return;
+  }
+  const _effectiveSidecarPid = sidecarPid === process.pid && _gcHostPidAlive(hostPid) ? hostPid : sidecarPid;
+  writeJson(path, { hostPid, sidecarPid: _effectiveSidecarPid });
+  return;`;
+
 const QUOTA_DEDUPE_SNIPPET = `import { closeSync as _gcCloseSync, openSync as _gcOpenSync, readFileSync as _gcReadFileSync, statSync as _gcStatSync, unlinkSync as _gcUnlinkSync, writeFileSync as _gcWriteFileSync } from 'node:fs';
 import { join as _gcJoin, isAbsolute as _gcIsAbs, normalize as _gcNorm, parse as _gcParse, sep as _gcSep } from 'node:path';
 
@@ -36,7 +52,7 @@ function _gcFreshSharedQuota(snapshotPath, maxAgeMs, now = Date.now()) {
 }
 
 export async function fetchAgyQuota(options = {}) {
-  if (options.executable !== undefined || options.runFile !== undefined) {
+  if (options.executable !== undefined || options.runFile !== undefined || options.usageHome !== undefined) {
     return _origFetchAgyQuota(options);
   }
   const home = options.home ?? homedir();
@@ -118,14 +134,20 @@ export async function load(url, context, nextLoad) {
   }
 
   if (url.endsWith('/scripts/runtime-paths.mjs')) {
-    const source = typeof loaded.source === 'string'
+    let source = typeof loaded.source === 'string'
       ? loaded.source
       : Buffer.from(loaded.source).toString('utf8');
+    let patched = false;
     if (source.includes('export function writeAtomic(path, value) {')) {
-      return {
-        ...loaded,
-        source: source.replace('export function writeAtomic(path, value) {', () => NODE_PATH_GUARD_SNIPPET)
-      };
+      source = source.replace('export function writeAtomic(path, value) {', () => NODE_PATH_GUARD_SNIPPET);
+      patched = true;
+    }
+    if (source.includes(RECORD_DESKTOP_HOST_TARGET)) {
+      source = source.replace(RECORD_DESKTOP_HOST_TARGET, () => DESKTOP_HOST_GUARD_SNIPPET);
+      patched = true;
+    }
+    if (patched) {
+      return { ...loaded, source };
     }
   }
 

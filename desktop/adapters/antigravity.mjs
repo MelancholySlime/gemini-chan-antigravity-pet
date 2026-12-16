@@ -36,12 +36,16 @@ export function createAntigravityAdapter(character, {
   function contextFor(hook, now) {
     if (readContext) return readContext(undefined, hook?.contextActivity);
     const activeHook = isConversationId(hook?.conversationId) ? hook : hook?.contextActivity;
-    const id = readActiveConversation(activeConversationFile, activeHook, now);
+    const foreground = readActiveConversation(activeConversationFile, undefined, now);
+    const id = foreground !== undefined ? foreground : readActiveConversation(activeConversationFile, activeHook, now);
     const activity = activeHook?.eventId ?? activeHook?.updatedAt;
     const shared = readContextSnapshot(contextFile, now);
     const snapshotHost = typeof shared?.appDataDir === 'string' && isAbsolute(shared.appDataDir)
       ? shared.appDataDir : undefined;
-    const appDataDir = readConversationAppData(activeConversationFile);
+    const hookHost = typeof activeHook?.appDataDir === 'string' && isAbsolute(activeHook.appDataDir) &&
+      (!id || activeHook.conversationId === id) ? activeHook.appDataDir : undefined;
+    const activeHost = readConversationAppData(activeConversationFile);
+    const appDataDir = foreground !== undefined ? (activeHost ?? hookHost) : (hookHost ?? activeHost);
     const target = contextEngine.select(id, appDataDir ?? snapshotHost, activity);
     if (shared && shared.context.conversationId === target.id && shared.appDataDir === target.appDataDir &&
         shared.activity === activity) return shared.context;

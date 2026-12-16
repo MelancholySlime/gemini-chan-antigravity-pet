@@ -8,4 +8,4 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-exec node "$script_dir/install.mjs"
+exec node "$script_dir/install.mjs" "$@"

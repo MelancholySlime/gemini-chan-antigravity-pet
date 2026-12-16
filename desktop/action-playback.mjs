@@ -269,6 +269,9 @@ export function createVideoSlots(slots, { showFallback, hideFallback, onEnded })
 
   return {
     get hasVideo() { return !!front; },
+    flush() {
+      loopBoundary.finish();
+    },
     load(action, token, refresh = false, immediate = false) {
       if (!refresh && !immediate && requested?.id === action.id && requested.video === action.video && requested.token === token) return;
       requested = { id: action.id, video: action.video, token };

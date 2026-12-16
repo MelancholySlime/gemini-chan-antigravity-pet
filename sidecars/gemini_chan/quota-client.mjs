@@ -6,31 +6,42 @@ import { emptyQuota, parseQuota } from './quota.mjs';
 
 // execFile's own timeout sends one signal. A child can catch it or leave its
 // output pipes open, so enforce a second deadline independently of its callback.
-function execFileWithDeadline(command, args, { timeout, ...options }) {
+function execFileWithDeadline(command, args, { timeout, signal, ...options }) {
   return new Promise((resolve, reject) => {
-    let expired = false;
-    let forceTimer;
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('Quota command aborted'), { killed: true, code: 'ABORT_ERR' }));
+      return;
+    }
+    let terminatedError, forceTimer;
     const timeoutError = Object.assign(new Error('Quota command timed out'), { killed: true, code: 'ETIMEDOUT' });
+    const abortError = Object.assign(new Error('Quota command aborted'), { killed: true, code: 'ABORT_ERR' });
+    const terminate = reason => {
+      if (terminatedError) return;
+      terminatedError = reason;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      try { child.kill('SIGTERM'); } catch {}
+      forceTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        reject(terminatedError);
+      }, 250);
+    };
+    const onAbort = () => terminate(abortError);
     const child = execFile(command, args, options, (error, stdout, stderr) => {
       clearTimeout(timer);
       clearTimeout(forceTimer);
-      if (expired) reject(timeoutError);
+      signal?.removeEventListener('abort', onAbort);
+      if (terminatedError) reject(terminatedError);
       else if (error) {
         if (stderr && !error.stderr) error.stderr = stderr;
         reject(error);
       }
       else resolve({ stdout });
     });
-    const timer = setTimeout(() => {
-      expired = true;
-      try { child.kill('SIGTERM'); } catch {}
-      forceTimer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch {}
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        reject(timeoutError);
-      }, 250);
-    }, timeout);
+    const timer = setTimeout(() => terminate(timeoutError), timeout);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -63,6 +74,15 @@ export function resolveAgyExecutable({
   env = process.env, home = homedir(), platform = process.platform
 } = {}) {
   const windows = platform === 'win32';
+  const configured = typeof env.GEMINI_CHAN_AGY_BIN === 'string' ? env.GEMINI_CHAN_AGY_BIN.trim() : '';
+  if (isAbsolutePath(configured, platform)) {
+    try {
+      if (statSync(configured).isFile()) {
+        accessSync(configured, windows ? constants.F_OK : constants.X_OK);
+        return configured;
+      }
+    } catch {}
+  }
   const { join } = windows ? win32 : posix;
   const name = windows ? 'agy.exe' : 'agy';
   const pathDirs = absolutePathEntries(env.PATH ?? (windows ? env.Path : undefined), windows ? ';' : ':', platform);
@@ -87,15 +107,28 @@ export function resolveAgyExecutable({
 }
 
 export async function fetchAgyQuota({
-  executable, runFile = execFileWithDeadline, timeoutMs, env = process.env, home = homedir(), platform = process.platform
+  executable, runFile = execFileWithDeadline, timeoutMs, signal, usageHome, env = process.env, home = homedir(), platform = process.platform
 } = {}) {
   const command = executable ?? resolveAgyExecutable({ env, home, platform });
   if (!isAbsolutePath(command, platform)) return emptyQuota;
   const windows = platform === 'win32';
-  const { dirname } = windows ? win32 : posix;
+  const { dirname, join } = windows ? win32 : posix;
   const separator = windows ? ';' : ':';
   const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
     childEnvKeys.has(windows ? key.toUpperCase() : key)));
+  if (isAbsolutePath(usageHome, platform)) {
+    childEnv.HOME = usageHome;
+    if (windows) childEnv.USERPROFILE = usageHome;
+    childEnv.XDG_CONFIG_HOME = join(usageHome, '.config');
+    childEnv.XDG_CACHE_HOME = join(usageHome, '.cache');
+    childEnv.XDG_DATA_HOME = join(usageHome, '.local', 'share');
+    childEnv.XDG_STATE_HOME = join(usageHome, '.local', 'state');
+    // Force agy's token store to read <usageHome>/.gemini/antigravity-cli/antigravity-oauth-token
+    // directly instead of querying or blocking on the host desktop session's global OS keyring.
+    childEnv.SSH_TTY = '/dev/pts/0';
+    childEnv.SSH_CONNECTION = '127.0.0.1 0 127.0.0.1 22';
+    delete childEnv.DBUS_SESSION_BUS_ADDRESS;
+  }
   const pathDirs = absolutePathEntries(env.PATH ?? (windows ? env.Path : undefined), separator, platform);
   const commandDir = dirname(command);
   if (isAbsolutePath(commandDir, platform) && !pathDirs.includes(commandDir)) pathDirs.push(commandDir);
@@ -103,7 +136,7 @@ export async function fetchAgyQuota({
   childEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   try {
     const { stdout } = await runFile(command, ['usage', '--json'], {
-      env: childEnv, timeout: timeoutMs ?? 15_000, maxBuffer: 256 * 1024, windowsHide: true
+      env: childEnv, timeout: timeoutMs ?? 15_000, signal, maxBuffer: 256 * 1024, windowsHide: true
     });
     return parseQuota(JSON.parse(stdout));
   } catch (error) {
@@ -114,7 +147,7 @@ export async function fetchAgyQuota({
     if (!unsupportedUsage) return emptyQuota;
     try {
       const { stdout } = await runFile(command, ['-p', '/usage', '--output-format', 'json'], {
-        env: childEnv, timeout: timeoutMs ?? 45_000, maxBuffer: 512 * 1024, windowsHide: true
+        env: childEnv, timeout: timeoutMs ?? 45_000, signal, maxBuffer: 512 * 1024, windowsHide: true
       });
       return parseQuota(JSON.parse(stdout));
     } catch {

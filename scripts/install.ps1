@@ -6,5 +6,5 @@ if (-not $node) {
     exit 1
 }
 
-& $node.Source (Join-Path $PSScriptRoot 'install.mjs')
+& $node.Source (Join-Path $PSScriptRoot 'install.mjs') @args
 exit $LASTEXITCODE

@@ -77,13 +77,16 @@ if (!launcher) {
   process.exit(0);
 }
 
+const installEnv = { ...process.env, ...launcher.extraEnv };
+delete installEnv.VSCODE_DEV;
+
 const result = spawnSync(
   launcher.command,
   [...launcher.prefixArgs, '--install-extension', vsixPath, '--force'],
   {
     stdio: 'inherit',
     shell: false,
-    env: { ...process.env, ...launcher.extraEnv }
+    env: installEnv
   }
 );
 

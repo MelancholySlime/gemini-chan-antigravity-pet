@@ -33,11 +33,11 @@
 - **Tích hợp sẵn tiếng Anh, 简体中文, 繁體中文 và 日本語.** Đổi ngôn ngữ ngay từ thanh bên hoặc menu chuột phải trên màn hình cho toàn bộ giao diện, menu, thông số chi tiết và kho lời thoại của cả 37 hành động.
 - **Bong bóng thoại viền cầu vồng tinh tế & âm thanh chuông gió êm dịu.** Bong bóng nền xám đen đồng nhất với viền chuyển sắc Gemini nhẹ nhàng thông báo các cột mốc tác vụ/quota quan trọng mà không gây rối mắt. Âm thanh Web Audio (tùy chọn) phát tiếng chuông gió / đàn marimba dịu tai tương ứng với thao tác xoa đầu, chọc khi đang bận và lúc hoàn thành công việc.
 - **Phản ứng tương tác & đồ chơi trên bàn làm việc.** Xoa đầu khi cô bé đang rảnh, chọc nhẹ lúc cô bé đang làm việc để xem biểu cảm “đang bận code”, hoặc lấy **Cần câu lông vũ (Feather Wand)** / **Cuộn len (Yarn Ball)** ra đùa trên màn hình. Bạn có thể ghim bất kỳ tư thế nào và nhấn **↺ Auto** bất cứ lúc nào để cô bé tiếp tục đồng bộ theo Antigravity.
-- **0 token ngữ cảnh & dễ dàng mở rộng.** Toàn bộ dữ liệu hook, hạn mức và theo dõi ngữ cảnh đều xử lý cục bộ bên ngoài prompt của mô hình. Dễ dàng thêm câu thoại riêng qua `custom-quotes.json` hoặc thêm trạng thái mới trong `actions.json`.
+- **0 token ngữ cảnh & dễ dàng mở rộng.** Toàn bộ dữ liệu hook, hạn mức và theo dõi ngữ cảnh đều xử lý cục bộ bên ngoài prompt của mô hình. Dễ dàng thêm câu thoại riêng qua `custom-quotes.json` (tiếng Anh, 简体中文, 繁體中文, 日本語) hoặc thêm trạng thái mới trong `actions.json`.
 
 ## Cài đặt nhanh
 
-Yêu cầu **ứng dụng Antigravity Desktop** có hỗ trợ sidecar (hoặc **Antigravity IDE** với mục 4 bên dưới), **Node.js 22.12 trở lên**, và **[Antigravity CLI](https://antigravity.google/docs/cli-plugins) đã đăng nhập (`v1.5.22` trở lên để kiểm tra hạn mức qua `agy usage`)**. Người dùng Windows: Hãy dùng Mục 3 (`.\scripts\install.ps1`) hoặc Mục 4 (`.\scripts\install-ide.ps1`) bên dưới — lệnh `agy plugin install` giữ nguyên trình chạy POSIX `./scripts/run-hook.sh`, trong khi bộ cài Windows sẽ tự cấu hình `hooks.json` chạy trực tiếp qua `node`.
+Yêu cầu **ứng dụng Antigravity Desktop** có hỗ trợ sidecar (hoặc **Antigravity IDE** với mục 4 bên dưới), **Node.js 22.12 trở lên**, và **[Antigravity CLI](https://antigravity.google/docs/cli-plugins) đã đăng nhập (`v1.5.22` trở lên để kiểm tra hạn mức qua `agy usage`)** có trong `PATH`. Người dùng Windows: Hãy dùng Mục 3 (`.\scripts\install.ps1`) hoặc Mục 4 (`.\scripts\install-ide.ps1`) bên dưới — lệnh `agy plugin install` giữ nguyên trình chạy POSIX `./scripts/run-hook.sh`, trong khi bộ cài Windows sẽ tự cấu hình `hooks.json` chạy trực tiếp qua `node`.
 
 ### 1. Cài đặt qua CLI · macOS và Linux
 
@@ -55,7 +55,7 @@ Sao chép câu lệnh dưới đây vào cuộc trò chuyện Antigravity và ch
 Install Gemini-chan by running agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet, then tell me where to open her panel.
 ```
 
-### 3. Clone và cài đặt cục bộ (Antigravity Desktop App)
+### 3. Clone và cài đặt cục bộ
 
 ```sh
 git clone https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet.git
@@ -80,7 +80,7 @@ Nếu chính sách thực thi (Execution Policy) của Windows chặn chạy scr
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-Bộ cài sẽ sao chép plugin gốc vào `~/.gemini/config/plugins/gemini-chan/` trên macOS/Linux hoặc `%USERPROFILE%\.gemini\config\plugins\gemini-chan\` trên Windows. Khi cần cập nhật, chỉ cần `git pull` bản mới nhất rồi chạy lại bộ cài và khởi động lại Antigravity.
+Bộ cài sẽ sao chép plugin gốc vào `~/.gemini/config/plugins/gemini-chan/` trên macOS/Linux hoặc `%USERPROFILE%\.gemini\config\plugins\gemini-chan\` trên Windows. Để cập nhật, hãy kéo các thay đổi mới nhất rồi chạy lại bộ cài. Khởi động lại Antigravity sau khi cài đặt hoặc cập nhật.
 
 ### 4. Tiện ích mở rộng Sidebar cho Antigravity IDE
 
@@ -100,13 +100,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-ide.ps1
 
 Sau khi bộ cài hoàn tất, nhấn **Ctrl+Shift+P** (**⌘⇧P** trên macOS) trong Antigravity IDE, chạy lệnh **Developer: Reload Window**, rồi nhấp vào biểu tượng ngôi sao **✦ Gemini-chan** trên thanh công cụ dọc (Activity Bar) hoặc dưới thanh trạng thái (Status Bar).
 
-> **Mẹo hiển thị chuyển động trên Windows:** Nếu Gemini-chan hiện lên nhưng đứng yên không cử động, rất có thể Windows của bạn đang tắt hiệu ứng chuyển động giao diện (**Animation effects: Off**, khiến nhân trình duyệt kích hoạt cờ `prefers-reduced-motion: reduce`). Hãy mở **Settings → General → Ignore Reduced Motion** ngay trong bảng điều khiển của Gemini-chan để bật phát đầy đủ hoạt ảnh WebM.
-
 ### Nhắc cập nhật phiên bản mới
 
-Gemini-chan kiểm tra GitHub Releases API công khai để phát hiện phiên bản ổn định mới hơn. Yêu cầu chỉ-đọc này không gửi bất kỳ thông tin xác thực nào và bộ đệm cục bộ giới hạn kiểm tra tự động tối đa 24 giờ một lần. Bạn có thể vào **Settings → Sidebar → Check for updates** để tắt kiểm tra tự động và ẩn biểu ngữ, hoặc nhấn **Check now** để kiểm tra ngay lập tức.
+Gemini-chan kiểm tra GitHub Releases API công khai để phát hiện phiên bản ổn định mới hơn. Yêu cầu chỉ-đọc này không gửi bất kỳ thông tin xác thực nào và bộ nhớ đệm cục bộ dùng chung giới hạn kiểm tra tự động tối đa 24 giờ một lần. Bạn có thể vào **Settings → Sidebar → Check for updates** để tắt kiểm tra tự động và ẩn biểu ngữ. **Check now** kiểm tra ngay mà không dùng bộ nhớ đệm, kể cả khi đã tắt kiểm tra tự động.
 
 Biểu ngữ cho phép sao chép lệnh cập nhật, mở ghi chú phát hành (release notes), hoặc bỏ qua phiên bản hiện tại cho tới khi có bản cao hơn. Trên Windows, hãy chạy lệnh đã sao chép trong PowerShell tại thư mục mã nguồn đã clone.
+
+### Khắc phục sự cố
+
+Nếu Gemini-chan đứng yên trên Windows, hệ thống có thể đang tắt **Animation effects** (`prefers-reduced-motion: reduce`). Trong thanh bên của Gemini-chan, bật **Settings → General → Ignore Reduced Motion** để phát hoạt ảnh WebM.
 
 ## Thú cưng nổi trên màn hình Desktop (Electron)
 
@@ -126,23 +128,23 @@ node scripts/setup-desktop.mjs
 ### Chế độ hiển thị & Bộ đôi vòng tròn
 
 - Mở **Settings → Desktop Display** hoặc menu chuột phải trên thú cưng nổi để bật/tắt độc lập **Show Pet**, **Show Quota Ring** và **Show Context Ring** theo mọi tổ hợp (kể cả chế độ chỉ hiện vòng tròn hoặc chỉ dùng trong Sidebar). Bật bất kỳ thành phần desktop nào sẽ tự khởi chạy Electron; tắt cả ba sẽ tự đóng Electron.
-- Dòng đầu tiên trong menu chuột phải của từng phần tử dùng để ẩn riêng phần tử đó. Chọn **Hide Gemini-chan** vẫn giữ nguyên hai vòng tròn đang bật. Chọn **Close All Desktop Windows** ở cuối menu chuột phải hoặc menu khay hệ thống để thoát hoàn toàn Electron. Thanh bên và bản desktop đồng bộ cài đặt tức thì qua `unified-config.json`.
+- Dòng đầu tiên trong menu chuột phải của từng phần tử dùng để ẩn riêng phần tử đó. Chọn **Hide Gemini-chan** vẫn giữ nguyên các vòng tròn đang bật, kể cả các vòng đặt ở chế độ **Click to Show**. Chọn **Close All Desktop Windows** ở cuối menu chuột phải hoặc menu khay hệ thống để thoát hoàn toàn Electron. Thanh bên và bản desktop đồng bộ cài đặt tức thì qua `unified-config.json`.
 - Mỗi vòng tròn ban đầu neo cạnh Gemini-chan và di chuyển theo cô bé cho tới khi bạn tự kéo vòng tròn sang vị trí riêng. Chọn **Reset Desktop Positions** từ menu chuột phải hoặc khay hệ thống để đưa toàn bộ về vị trí gốc và neo lại như cũ. **Settings → Layout Side** dùng để đổi bên hiển thị bong bóng thoại và vòng tròn neo. Trong thanh bên, nhấp menu trạng thái để ghim bất kỳ tư thế nào và nhấp **↺ Auto** bất cứ lúc nào để quay lại chế độ tự động theo dõi Antigravity.
-- Đặt vòng tròn sang **Click to Show** nếu muốn bật/tắt vòng tròn bằng thao tác xoa đầu. Khi tắt nhân vật, các vòng tròn đang bật vẫn tiếp tục hiển thị. Ở mức **Edge Inset** mặc định bằng `0`, Gemini-chan có thể đứng sát mép trái/phải màn hình; tăng **Edge Inset** để chừa khoảng đệm hai bên (tự co giãn theo kích thước nhân vật). **Show Dock / Taskbar Icon** dùng để ẩn/hiện biểu tượng ứng dụng dưới thanh tác vụ.
+- Đặt vòng tròn sang **Click to Show** nếu muốn bật/tắt vòng tròn bằng thao tác xoa đầu. Khi tắt nhân vật, các vòng tròn đang bật vẫn tiếp tục hiển thị. Ở mức **Edge Inset** mặc định bằng `0`, Gemini-chan có thể đứng sát mép trái/phải màn hình; tăng **Edge Inset** để chừa khoảng đệm hai bên (tự co giãn theo kích thước màn hình). **Show Dock / Taskbar Icon** dùng để ẩn/hiện biểu tượng ứng dụng dưới thanh tác vụ.
 
 ### Hạn mức Mô hình (Model Quotas) & Ngữ cảnh (CTX) trực tiếp
 
 Cả hai vòng tròn có đường kính 52 CSS pixel ở kích thước chuẩn (`100%`), hiển thị thông số chính phía trên nhãn rút gọn. Mở thẻ chi tiết của vòng này sẽ tự đóng thẻ chi tiết của vòng kia.
 
-- **Vòng Quota (Quota Ring):** Nhấp vào bất kỳ dòng hạn mức tuần hoặc 5 giờ nào trong thẻ **Model Quotas** ở thanh bên (hoặc chọn nhóm mô hình và chu kỳ trong mục **Quota Ring** của menu desktop) để liên kết với vòng tròn ngoài màn hình. Sidecar đọc hạn mức của tài khoản đang đăng nhập Antigravity CLI thông qua `agy usage --json` (tự động lùi về `agy -p /usage --output-format json` đối với bản CLI cũ). Nhấp vào vòng tròn để mở thẻ chi tiết và làm mới số liệu. Hạn mức cũng tự động cập nhật khi khởi động, khi kết thúc một lượt agent, khi bấm làm mới thủ công và định kỳ mỗi 15 phút (nếu lần làm mới bị lỗi, số liệu thành công gần nhất được giữ lại tối đa 20 phút). Sidecar kiểm tra [vị trí cài đặt CLI mặc định](https://antigravity.google/docs/cli/tutorial/) trước, sau đó đến các thư mục tuyệt đối trong `PATH` (và `%USERPROFILE%\.gemini\bin` trên Windows).
-- **Vòng Ngữ cảnh (Context / CTX Ring):** Thẻ **Context** trong thanh bên hiển thị tên mô hình hiện tại, phân bổ dung lượng theo nhóm, tỷ lệ trúng cache và sức chứa tối đa, kèm nút bật/tắt **CTX** cho vòng tròn ngoài màn hình. Bạn có thể chọn hiển thị theo phần trăm (`Percentage`) hoặc số lượng token (`Tokens`) trong **Settings**. Thẻ chi tiết và chú thích nổi hiển thị số token đã dùng trên giới hạn, phần trăm, tỷ lệ cache và 4 nhóm màu phân loại. CTX theo dõi trực tiếp cuộc trò chuyện đang mở cục bộ (kể cả phiên trống `0 / 512k`) và tự lùi về bản ghi hội thoại mới nhất. Vào **Settings → Sidebar** nếu muốn ẩn riêng từng thẻ hoặc ẩn các nút điều khiển desktop.
+- **Vòng Quota (Quota Ring):** Nhấp vào bất kỳ dòng hạn mức tuần hoặc 5 giờ nào trong thẻ **Model Quotas** ở thanh bên (hoặc chọn nhóm mô hình và chu kỳ trong mục **Quota Ring** của menu desktop) để liên kết với vòng tròn ngoài màn hình. Sidecar đọc hạn mức của tài khoản đang đăng nhập Antigravity CLI thông qua `agy usage --json` (tự động lùi về `agy -p /usage --output-format json` nếu bản CLI cũ không hỗ trợ lệnh con `usage`). Nhấp vào vòng tròn để mở thẻ chi tiết và làm mới số liệu. Hạn mức cũng tự động cập nhật khi khởi động, khi kết thúc một lượt agent, khi bấm làm mới thủ công và định kỳ mỗi 15 phút (nếu lần làm mới bị lỗi, số liệu thành công gần nhất được giữ lại tối đa 20 phút kể từ lần lấy số liệu đó). Sidecar kiểm tra [vị trí cài đặt CLI mặc định](https://antigravity.google/docs/cli/tutorial/) trước, sau đó đến các thư mục tuyệt đối trong `PATH`, và cuối cùng là `%USERPROFILE%\.gemini\bin\agy.exe` trên Windows.
+- **Vòng Ngữ cảnh (Context / CTX Ring):** Thẻ **Context** trong thanh bên hiển thị tên mô hình hiện tại, phân bổ dung lượng theo nhóm, tỷ lệ trúng cache và sức chứa tối đa, kèm nút bật/tắt **CTX** cho vòng tròn ngoài màn hình. Bạn có thể chọn hiển thị theo phần trăm (`Percentage`) hoặc số lượng token (`Tokens`) trong **Settings**. Thẻ chi tiết và chú thích nổi hiển thị số token đã dùng trên giới hạn, phần trăm, tỷ lệ cache và 4 nhóm màu phân loại. CTX theo dõi cục bộ cuộc trò chuyện đang hoạt động trong thanh bên (kể cả phiên trống `0 / 512k`). Khi chưa có thông tin về cuộc trò chuyện từ thanh bên, CTX dùng bản ghi hội thoại cục bộ mới nhất. Vào **Settings → Sidebar** nếu muốn ẩn riêng từng thẻ hoặc ẩn toàn bộ nút điều khiển lớp phủ desktop.
 
 ### Tương tác, Đồ chơi & Nhịp sinh hoạt khi rảnh
 
 - **Chạm & biểu cảm:** Nhấp chuột trái để xoa đầu, giữ kéo nhân vật hoặc vòng tròn để di chuyển (cô bé sẽ đung đưa chân khi được nhấc lên và lấp ló nhìn ra khi đặt sát mép màn hình), hoặc chọn **Feed Tokens** trong menu chuột phải để đút bánh token. Nhấp nhanh 3 lần lúc cô bé đang làm việc hoặc 5 lần trong vòng 6 giây lúc đang rảnh sẽ kích hoạt biểu cảm quay lưng dỗi (`pout_turn`). Khi đang ngủ, chạm lần đầu cô bé sẽ lẩm bẩm nói mớ, chạm đúp hoặc có tác vụ mới cô bé sẽ thức dậy. Nhấp vào bong bóng thoại bất kỳ để đóng nhanh.
-- **Phát trọn vẹn hoạt ảnh đơn (One-shot playback):** Các phản ứng khi nhấp chuột, lời chào, ăn mừng xong việc, ăn token và vồ đồ chơi đều được phát trọn vẹn hết đoạn clip trước khi chuyển cảnh (có cơ chế tự phục hồi sau 12 giây nếu thiếu tín hiệu kết thúc). Trạng thái báo lỗi, chuỗi chọc dỗi hoặc lệnh chọn tư thế thủ công luôn được ưu tiên ngay lập tức.
+- **Phát trọn vẹn hoạt ảnh đơn (One-shot playback):** Các phản ứng khi nhấp chuột, lời chào, ăn mừng xong việc, ăn token và vồ đồ chơi đều được phát trọn một clip. Cả thanh bên và bản desktop chuyển sang tư thế tiếp theo khi video kết thúc hoặc khi phát xong chuỗi ảnh PNG dự phòng. Nếu không nhận được tín hiệu kết thúc, hệ thống tự phục hồi sau 12 giây. Lỗi, chuỗi chạm gây dỗi hoặc thao tác đổi tư thế thủ công có thể được ưu tiên. Mỗi lần tiếp cận đồ chơi kích hoạt một phản ứng ngắn, sau đó cần chờ trước khi có thể kích hoạt lần tiếp theo.
 - **Đồ chơi trên bàn (Desk toys):** Mở **Actions → Play Toy** (trong thanh bên) hoặc **Play Toy** (menu chuột phải ngoài màn hình) để lấy **Cần câu lông vũ (Feather Wand)** hoặc **Cuộn len (Yarn Ball)**. Đưa trỏ chuột lại gần để vẫy lông vũ nhử cô bé vồ lấy, hoặc nhấp vào cuộn len để đẩy bóng lăn; chọn **Put Away** hoặc nhấp đúp vào thú cưng để cất đồ chơi.
-- **Chế độ Tự động (Auto mode):** Sau khi cài đặt và bật plugin gốc cùng khởi động lại Antigravity, hệ thống hooks sẽ giữ cho tư thế của cô bé luôn đồng bộ kể cả khi bạn đóng khung Sidebar. Ở chế độ Auto, Gemini-chan mở bàn phím hologram khi viết code, vuốt các bảng nổi khi tra cứu và nghỉ 6–11 giây giữa các cử chỉ ngẫu nhiên lúc rảnh (như **360° Spin** hay **Wave Hi** trong nhóm **Chill & Vibes**).
+- **Chế độ Tự động (Auto mode):** Sau khi cài đặt và bật plugin gốc cùng khởi động lại Antigravity, hệ thống hooks sẽ giữ cho tư thế của cô bé đồng bộ kể cả khi bạn đóng thanh bên. Khi Antigravity không chạy, ứng dụng desktop vẫn hỗ trợ chọn tư thế thủ công, xoa đầu và chơi đồ chơi. Cả hai giao diện dùng đường dẫn `GEMINI_CHAN_DATA_DIR` nếu đó là đường dẫn tuyệt đối. Ở chế độ Auto, Gemini-chan mở bàn phím hologram khi viết code, vuốt các bảng nổi trong lúc làm việc và nghỉ 6–11 giây giữa các cử chỉ ngẫu nhiên lúc rảnh (như **360° Spin** hay **Wave Hi** trong nhóm **Chill & Vibes**, mỗi cử chỉ kết thúc khi clip phát xong hoặc sau 5,5 giây).
 - **Nhịp sinh hoạt theo giờ địa phương:** Buổi sáng bắt đầu lúc `06:00`, ban ngày lúc `11:00`, buổi chiều tối lúc `17:00` và đêm khuya lúc `22:00`. Khung giờ địa phương sẽ quyết định lời chào cũng như các cử chỉ thư giãn khi rảnh, trong khi tác vụ công việc và tư thế ghim thủ công luôn giữ quyền ưu tiên cao nhất.
 
 ### Trang phục & Gói giao diện tùy chỉnh (Skin Packs)
@@ -196,7 +198,7 @@ Thanh bên và thú cưng nổi sẽ luân chuyển qua các tư thế liên qua
 
 Khi lấy Cần câu lông vũ ra, hãy rê chuột lại gần để thu hút sự chú ý của Gemini-chan, sau đó đưa sát hơn hoặc vẩy nhẹ để cô bé vồ lấy kèm tiếng chuông leng keng (nếu đang bật âm thanh).
 
-Tính năng **Quiet Bubbles** được bật mặc định giúp giãn cách các câu nói bâng quơ lúc rảnh từ 90–150 giây một lần, đồng thời chống lặp thông báo trong cùng một cuộc trò chuyện. Bạn có thể tắt **Automatic Bubbles** nếu muốn tắt hẳn thông báo tự động mà vẫn giữ phản ứng khi xoa đầu hoặc chơi đồ chơi.
+Tính năng **Quiet Bubbles** được bật mặc định giúp giãn cách các câu nói bâng quơ lúc rảnh từ 90–150 giây một lần, đồng thời lọc các thông báo tác vụ và hạn mức bị trùng trong từng cuộc trò chuyện. Mỗi bong bóng hiện ít nhất 5 giây trước khi một bong bóng tự động khác có thể thay thế. Phản ứng khi xoa đầu hoặc chơi đồ chơi vẫn có thể xuất hiện ngay. Tắt **Automatic Bubbles** để ẩn thông báo tự động và các câu nói lúc rảnh. Nhấp vào một vòng tròn trên desktop để mở hoặc đóng thẻ chi tiết, hoặc nhấp vào vòng còn lại để đổi thẻ.
 
 ## Quyền riêng tư & Phạm vi hoạt động
 
@@ -211,7 +213,7 @@ Dự án giữ đúng định hướng là một người bạn đồng hành We
 
 ## Tự thêm lời thoại của riêng bạn
 
-Tạo tệp `custom-quotes.json` trong `~/.antigravity-gemini-chan/` trên macOS/Linux hoặc `%USERPROFILE%\.antigravity-gemini-chan\` trên Windows (nếu bạn đặt biến môi trường `GEMINI_CHAN_DATA_DIR` thành một đường dẫn tuyệt đối thì đặt tệp tại thư mục đó). Mỗi khóa bên trong `states` tương ứng với một ID hành động:
+Tạo tệp `custom-quotes.json` trong `~/.antigravity-gemini-chan/` trên macOS/Linux hoặc `%USERPROFILE%\.antigravity-gemini-chan\` trên Windows (nếu bạn đặt biến môi trường `GEMINI_CHAN_DATA_DIR` thành một đường dẫn tuyệt đối thì đặt tệp tại thư mục đó). Mỗi khóa bên trong `states` tương ứng với một ID hành động. Khi một sự kiện hoặc tương tác kích hoạt hành động, bong bóng thoại sẽ lấy câu từ nhóm tương ứng.
 
 ```json
 {
@@ -222,7 +224,7 @@ Tạo tệp `custom-quotes.json` trong `~/.antigravity-gemini-chan/` trên macOS
 }
 ```
 
-Các mục trong `states` và `ambient` gốc sẽ mở rộng kho câu thoại tiếng Anh. Bạn có thể thêm cấu trúc tương tự dưới `languages.zh`, `languages["zh-TW"]` hoặc `languages.ja` cho tiếng Trung giản thể, phồn thể hoặc tiếng Nhật. Mở lại khung Sidebar hoặc khởi động lại ứng dụng thú cưng nổi để nạp câu thoại mới.
+Các mục trong `states` và `ambient` gốc sẽ mở rộng kho câu thoại tiếng Anh. Bạn có thể thêm cấu trúc tương tự dưới `languages.zh`, `languages["zh-TW"]` hoặc `languages.ja` cho tiếng Trung giản thể, phồn thể hoặc tiếng Nhật. Cả hai giao diện đều bỏ qua các câu trùng lặp hoặc để trống. Mở lại khung Sidebar hoặc khởi động lại ứng dụng thú cưng nổi để nạp câu thoại mới.
 
 ## Tự thêm trạng thái hoạt ảnh mới
 

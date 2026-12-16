@@ -57,6 +57,7 @@ const copy = {
   'Companion actions': ['看板娘动作', 'マスコットのアクション', '看板娘動作'],
   'Desktop Pet': ['桌宠', 'デスクトップペット', '桌寵'],
   'Desktop Display': ['桌面显示', 'デスクトップ表示', '桌面顯示'],
+  'Auto-Start with Antigravity': ['随 Antigravity 自动启动', 'Antigravity 起動時に自動起動', '隨 Antigravity 自動啟動'],
   'Pet': ['桌宠', 'ペット', '桌寵'],
   'Pet {name}': ['摸摸{name}', '{name}をなでる', '摸摸{name}'],
   '{count} pets': ['摸了 {count} 次', 'なでた回数 {count} 回', '摸了 {count} 次'],

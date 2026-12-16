@@ -64,6 +64,7 @@ const mainScript = join(sidecarDir, 'main.mjs');
 const daemonInfoPath = join(dataDir, 'ide-daemon.json');
 const daemonLockPath = join(dataDir, 'ide-daemon.lock');
 const desktopPidPath = join(dataDir, 'desktop-pet.pid');
+const desktopHostPath = join(dataDir, 'desktop-host.json');
 const activeConvPath = join(dataDir, 'active-conversation.json');
 const hookStatePath = join(dataDir, 'state.json');
 
@@ -83,6 +84,11 @@ function isLiveDesktopPet() {
   if (!inst || !isPidAlive(inst.pid)) return false;
   const age = Date.now() - inst.heartbeatAt;
   return Number.isSafeInteger(inst.heartbeatAt) && age >= 0 && age <= 12_000;
+}
+
+function isOwnDesktopHost() {
+  const rec = readJson(desktopHostPath);
+  return rec?.hostPid === process.pid;
 }
 
 function hasOtherActiveSurface(closedAt) {
@@ -303,7 +309,7 @@ function scheduleIdleCheck() {
     if (clients.size > 0) return;
     stopSidecarChild();
 
-    if (daemonTouchedDesktop && isLiveDesktopPet() && hasOtherActiveSurface(closedAt)) {
+    if ((daemonTouchedDesktop || isOwnDesktopHost()) && isLiveDesktopPet() && hasOtherActiveSurface(closedAt)) {
       guardianTimer = setInterval(() => {
         if (clients.size > 0) {
           clearInterval(guardianTimer);

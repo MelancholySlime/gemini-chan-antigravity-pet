@@ -1,17 +1,54 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants, readFileSync, statSync, unlinkSync } from 'node:fs';
-import { isAbsolute, join, normalize } from 'node:path';
+import { accessSync, constants, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { isAbsolute, join, normalize, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { desktopLauncherPath, desktopPidPath, desktopQuitPath, desktopRuntimeDir, readJson, runtimeDataDirectory, writeJson } from './runtime-paths.mjs';
+import { desktopHostPath, desktopLauncherPath, desktopPidPath, desktopQuitPath, desktopRuntimeDir, readJson, runtimeDataDirectory, writeJson } from './runtime-paths.mjs';
 
 export function validHostPid(pid) {
   return Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fffffff;
 }
 
-export function watchDesktopParent(value, quit, { signal = process.kill, schedule = setInterval } = {}) {
-  const pid = Number(value);
+function processAlive(pid, signal) {
+  if (!validHostPid(pid)) return false;
+  try { signal(pid, 0); }
+  catch (error) { return error.code === 'EPERM'; }
+  return true;
+}
+
+// Only return the recorded host when both sidecar and parent are still alive to avoid PID reuse.
+export function recordedDesktopHost(path = desktopHostPath, signal = process.kill) {
+  const record = readJson(path);
+  return processAlive(record?.hostPid, signal) && processAlive(record?.sidecarPid, signal)
+    ? record.hostPid : undefined;
+}
+
+export function currentDesktopHost(fallbackPid, hostPath = desktopHostPath, signal = process.kill) {
+  const recorded = recordedDesktopHost(hostPath, signal);
+  if (recorded) return recorded;
+  const pid = Number(fallbackPid);
+  return processAlive(pid, signal) ? pid : null;
+}
+
+export function watchDesktopParent(value, quit, { signal = process.kill, schedule = setInterval, hostPath = null } = {}) {
+  let pid = Number(value);
   if (!validHostPid(pid) || pid === process.pid) return;
+  let trackedSidecarPid = null;
   const timer = schedule(() => {
+    if (hostPath) {
+      const record = readJson(hostPath);
+      if (validHostPid(record?.hostPid) && validHostPid(record?.sidecarPid) &&
+          record.hostPid !== process.pid && record.sidecarPid !== process.pid) {
+        if (processAlive(record.hostPid, signal) && processAlive(record.sidecarPid, signal)) {
+          pid = record.hostPid;
+          trackedSidecarPid = record.sidecarPid;
+          return;
+        }
+        if (record.hostPid === pid || record.sidecarPid === trackedSidecarPid) {
+          quit();
+          return;
+        }
+      }
+    }
     try { signal(pid, 0); }
     catch (error) { if (error.code === 'ESRCH') quit(); }
   }, 3000);
@@ -47,7 +84,12 @@ export function liveDesktopInstance(path, signal = process.kill, now = Date.now(
     heartbeatAt <= now && now - heartbeatAt <= desktopHeartbeatMaxAgeMs ? instance : null;
 }
 
-export function electronExecutable(directory, platform = process.platform) {
+function withinDirectory(root, target) {
+  const rel = relative(root, target);
+  return rel === '' || (!isAbsolute(rel) && !rel.startsWith('..'));
+}
+
+export function electronExecutable(directory, platform = process.platform, { approvedRoots } = {}) {
   if (typeof directory !== 'string' || !isAbsolute(directory)) return;
   try {
     const modules = join(directory, 'node_modules');
@@ -62,7 +104,24 @@ export function electronExecutable(directory, platform = process.platform) {
         !statSync(join(directory, 'package.json')).isFile()) return;
     const executable = join(electron, 'dist', name);
     if (!statSync(executable).isFile()) return;
-    accessSync(executable, platform === 'win32' ? constants.F_OK : constants.X_OK);
+    // Only launch the binary shipped inside this installation. Resolving the
+    // real path rejects a symlink that escapes into an arbitrary executable.
+    const realDir = realpathSync(directory);
+    const packageDir = realpathSync(electron);
+    const binary = realpathSync(executable);
+    if (!withinDirectory(packageDir, binary)) return;
+    if (Array.isArray(approvedRoots)) {
+      const allowed = approvedRoots.some(root => {
+        try {
+          const realRoot = realpathSync(root);
+          return withinDirectory(realRoot, realDir) && withinDirectory(realRoot, binary);
+        } catch {
+          return false;
+        }
+      });
+      if (!allowed) return;
+    }
+    accessSync(binary, platform === 'win32' ? constants.F_OK : constants.X_OK);
     return executable;
   } catch {
     // Native-only installs and incomplete npm installs are normal.
@@ -81,7 +140,9 @@ const desktopEnvKeys = new Set([
   'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'TZ',
   'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP',
   'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
-  'DBUS_SESSION_BUS_ADDRESS', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR'
+  'DBUS_SESSION_BUS_ADDRESS', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR', 'GEMINI_CHAN_AGY_BIN', 'T3_USERDATA_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR'
 ]);
 
 function desktopEnvironment(hostPid, platform) {
@@ -94,6 +155,38 @@ function desktopEnvironment(hostPid, platform) {
   return env;
 }
 
+function resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots }) {
+  const checkout = Array.isArray(approvedRoots) ? undefined : readJson(launcherPath)?.desktopDir;
+  const appDirectory = statSync(join(sibling, 'package.json'), { throwIfNoEntry: false })?.isFile() ? sibling : checkout;
+  const candidates = Array.isArray(approvedRoots) ? approvedRoots : [runtimeDir, checkout, sibling];
+  for (const directory of candidates) {
+    const executable = electronExecutable(directory, platform, { approvedRoots });
+    if (executable && appDirectory) return { directory: appDirectory, executable };
+  }
+}
+
+export function launchDesktopDetached(sibling, {
+  launcherPath = desktopLauncherPath, pidPath = desktopPidPath, runtimeDir = desktopRuntimeDir,
+  hostPid, signal = process.kill, launch = spawn, platform = process.platform, onError,
+  approvedRoots = [runtimeDir, sibling]
+} = {}) {
+  if (liveDesktopInstance(pidPath, signal)) return false;
+  const installed = resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform, approvedRoots });
+  if (!installed) return false;
+  try {
+    const child = launch(installed.executable, electronArgs(platform), {
+      cwd: installed.directory, env: desktopEnvironment(hostPid, platform),
+      detached: true, stdio: 'ignore', windowsHide: true
+    });
+    child.once('error', error => onError?.('Could not auto-start desktop pet', error));
+    child.unref();
+    return true;
+  } catch (error) {
+    onError?.('Could not auto-start desktop pet', error);
+    return false;
+  }
+}
+
 export function createDesktopController(sibling, {
   launcherPath = desktopLauncherPath, pidPath = desktopPidPath, quitPath = desktopQuitPath,
   runtimeDir = desktopRuntimeDir, hostPid, signal = process.kill, launch = spawn, wait = delay, platform = process.platform,
@@ -104,12 +197,7 @@ export function createDesktopController(sibling, {
   let transition;
 
   function installation() {
-    const checkout = readJson(launcherPath)?.desktopDir;
-    const appDirectory = statSync(join(sibling, 'package.json'), { throwIfNoEntry: false })?.isFile() ? sibling : checkout;
-    for (const directory of [runtimeDir, checkout, sibling]) {
-      const executable = electronExecutable(directory, platform);
-      if (executable && appDirectory) return { directory: appDirectory, executable };
-    }
+    return resolveDesktopInstallation(sibling, { launcherPath, runtimeDir, platform });
   }
 
   function status() {

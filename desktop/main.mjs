@@ -3,10 +3,10 @@ import { watchFile } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  claimRoutineGreeting, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
-  unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
+  claimRoutineGreeting, clearAutoStartDismissed, desktopHostPath, desktopMask, desktopPidPath, desktopPositionKeys, desktopQuitPath, desktopScales, desktopToyPath,
+  markAutoStartDismissed, unifiedConfigPath, readJson, readUnifiedConfig, resetDesktopPositions, setUnifiedConfig, watchUnifiedConfig, writeJson
 } from '../scripts/runtime-paths.mjs';
-import { clearDesktopRecord, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
+import { clearDesktopRecord, currentDesktopHost, desktopHeartbeatIntervalMs, sameDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { createCompactionTracker } from '../scripts/context-engine.mjs';
 import { readSkinMedia } from '../scripts/asset-resolver.mjs';
 import { evaluateRoutine } from '../scripts/routine.mjs';
@@ -22,6 +22,7 @@ import { baseSize, desktopAnchorPoint, dockedRingPoint, petNearHorizontalEdge, p
 import { createLogger } from './logger.mjs';
 import { characterPack, createAntigravityAdapter } from './adapters/antigravity.mjs';
 import { formatQuotaAlert, formatQuotaReport } from './quota.mjs';
+import { createDesktopQuotaPoller } from './quota-fallback.mjs';
 import { createConversationBubbles, createPetPokes, createSleepTaps, createToyPlay, isPetting, isWorking } from '../sidecars/gemini_chan/interactions.mjs';
 import { bubbleDurationMs, minDisplayMs } from './quote-throttle.mjs';
 import { actionLabel, languages, quotaName, t } from '../sidecars/gemini_chan/i18n.mjs';
@@ -69,6 +70,7 @@ async function start() {
   const character = loadCharacter({ ...characterPack, skin: presentation.skin }, log);
   let assets = character;
   const source = createAntigravityAdapter(character);
+  const quotaPoller = createDesktopQuotaPoller();
   let actions = new Map(character.actions.map(action => [action.id, action]));
   const actionIds = new Set(actions.keys());
   const settings = {
@@ -259,6 +261,7 @@ async function start() {
   function publishDesktopStatus() {
     if (desktopPublished) return;
     desktopPublished = true;
+    try { clearAutoStartDismissed(); } catch {}
     const heartbeat = () => {
       try { writeJson(desktopPidPath, { ...instance, heartbeatAt: Date.now() }); }
       catch (error) { log('Could not publish desktop pet status', error); }
@@ -284,6 +287,15 @@ async function start() {
     for (const { window } of overlays.values()) if (!window.isDestroyed()) syncWindowLevel(window);
   }
 
+  // Record a user-initiated close so auto-start does not immediately relaunch the pet.
+  function quitByUser() {
+    try {
+      const hostPid = currentDesktopHost(process.env.GEMINI_CHAN_HOST_PID);
+      if (hostPid) markAutoStartDismissed(hostPid);
+    } catch {}
+    app.quit();
+  }
+
   function syncTaskbarHost(show) {
     if (show && !exiting) {
       taskbarHost ??= createTaskbarHost(BrowserWindow, {
@@ -291,7 +303,7 @@ async function start() {
         // Clicking the taskbar button toggles the pet overlays.
         onClick: toggleVisibility,
         // Closing the taskbar window quits the app.
-        onClose: () => app.quit()
+        onClose: quitByUser
       });
     } else {
       taskbarHost?.destroy();
@@ -880,6 +892,7 @@ async function start() {
         }))
       })),
       shared(mac ? 'Show Dock Icon' : 'Show Taskbar Icon', 'showDockIcon'),
+      shared('Auto-Start with Antigravity', 'autoStartDesktop'),
       { label: label('Quota Ring'), submenu: quotaEntries.map(({ id, name }) => ({
         label: quotaName(language, name), type: 'radio', checked: prefs.quotaSelection === id,
         click: () => changePresentation('quotaSelection', id)
@@ -914,7 +927,7 @@ async function start() {
       { label: label(overlayHidden ? 'Show Desktop Window' : 'Hide Desktop Window'),
         accelerator: visibilityShortcut, click: toggleVisibility },
       { type: 'separator' },
-      { label: label('Close All Desktop Windows'), click: () => app.quit() }
+      { label: label('Close All Desktop Windows'), click: quitByUser }
     ]);
   }
 
@@ -1111,6 +1124,7 @@ async function start() {
     if (!presentation.showQuotaRing) return;
     try { source.refreshQuotas(); }
     catch (error) { log('Could not request quota refresh', error); }
+    void quotaPoller.refresh({ force: true });
   }, 'quota');
   let lastReport;
   listen('pet:report-open', overlay => {
@@ -1171,7 +1185,7 @@ async function start() {
   };
   app.on('activate', restore);
   app.on('second-instance', restore);
-  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit());
+  const stopWatchdog = watchDesktopParent(process.env.GEMINI_CHAN_HOST_PID, () => app.quit(), { hostPath: desktopHostPath });
   app.on('before-quit', () => {
     exiting = true;
     globalShortcut.unregisterAll();
@@ -1236,9 +1250,11 @@ async function start() {
     if (!overlayHidden || Date.now() - lastUpdate >= 2000) update();
   }, 300);
   const toyWatcher = watchFile(desktopToyPath, { interval: 100, persistent: false }, () => update());
+  quotaPoller.start();
   app.once('before-quit', () => {
     configMonitor.close();
     toyWatcher.stop();
+    quotaPoller.stop();
   });
 
   try {

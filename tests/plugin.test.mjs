@@ -18,7 +18,9 @@ import { createContextReader, parseContext } from '../sidecars/gemini_chan/conte
 import { createConversationBubbles, createEventBubbles, createSleepTaps, createToyPlay, createPetPokes, toyCooldownMs } from '../sidecars/gemini_chan/interactions.mjs';
 import { clipTimeoutMs, createClipPlayback, createHookOneShots, createIdleCycle, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
 import { resolveVideo } from '../sidecars/gemini_chan/video-assets.mjs';
-import { clearDesktopRecord, createDesktopController, electronArgs, electronExecutable, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
+import { clearDesktopRecord, createDesktopController, currentDesktopHost, electronArgs, electronExecutable, launchDesktopDetached, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
+import { discoverT3CodeConfigDirs, installPlugin, parseInstallArgs, registerPluginInConfig } from '../scripts/install.mjs';
+import { parseDesktopCliArgs, runDesktopCli } from '../scripts/start-desktop.mjs';
 import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
   reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, weeklyQuotaDefaults, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
@@ -28,6 +30,8 @@ import { boundQuotaTier, emptyQuota, lowQuotaThreshold, parseQuota, quotaPool, q
 import { fetchAgyQuota, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
 import { formatCountdown, formatPercent, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
+import { resolveHookAppDataDir } from '../scripts/context-engine.mjs';
+import { createDesktopQuotaPoller, hasActiveSidecarQuota, preferredActiveUsageHome } from '../desktop/quota-fallback.mjs';
 import { actionPlaybackRate, createActionPlayback, createTokenReward, createVideoSlots, dragAction, dragInteracts } from '../desktop/action-playback.mjs';
 import { createToyRenderer, createWandPhysics, featherGesture } from '../desktop/toy-renderer.mjs';
 import { loadCharacter } from '../desktop/character-loader.mjs';
@@ -50,7 +54,7 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
   assert.equal(plugin.$schema, 'https://antigravity.google/schemas/v1/plugin.json');
   assert.equal(plugin.name, 'gemini-chan');
   assert.equal(plugin.displayName, 'Gemini-chan');
-  assert.equal(plugin.version, '1.2.5');
+  assert.equal(plugin.version, '1.2.7');
   assert.match(plugin.description, /English \/ 简体中文 \/ 繁體中文 \/ 日本語/);
   assert.equal(read('package.json').version, plugin.version);
   assert.equal(read('desktop/package.json').version, plugin.version);
@@ -109,7 +113,7 @@ test('all five desktop sizes appear in the drawer and size the window and its zo
   });
 });
 
-function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, beforeImport = '' } = {}) {
+function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, beforeImport = '', allowAutoStart = false } = {}) {
   const runtime = mkdtempSync(join(tmpdir(), 'gemini-side-'));
   t.after(() => rmSync(runtime, { recursive: true }));
   let pluginDir = root;
@@ -209,7 +213,7 @@ function runSidecarTest(t, script, { scopedHost = false, controlledClock = false
   `], {
     cwd: pluginDir,
     env: { ...process.env, HOME: runtime, USERPROFILE: runtime,
-      GEMINI_CHAN_DATA_DIR: runtime,
+      GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: allowAutoStart ? '0' : '1',
       ANTIGRAVITY_EXECUTABLE_DATA_DIR: scopedHost ? join(runtime, 'host', 'sidecar_data', 'gemini-chan') : '' },
     encoding: 'utf8',
     timeout: 5000
@@ -1074,7 +1078,7 @@ test('sidecar publishes all 37 WebMs by action ID with their original PNG fallba
   }
 });
 
-test('sidecar video resolver rejects traversal, directories and symlinks outside the video root', t => {
+test('sidecar video resolver rejects traversal, directories and symlinks outside the video root', async t => {
   const { runtime } = bridge(t);
   const videos = join(runtime, 'videos');
   mkdirSync(videos);
@@ -1088,17 +1092,19 @@ test('sidecar video resolver rejects traversal, directories and symlinks outside
     '%2e%2e%2fidle.webm', 'directory.webm', 'idle.webm\n', null]) {
     assert.equal(resolveVideo(videos, file), undefined, String(file));
   }
-  const external = join(runtime, 'idle.webm');
-  writeFileSync(external, '');
-  try {
-    symlinkSync(external, join(videos, 'idle.webm'));
-  } catch (error) {
-    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
-    t.diagnostic('Windows did not allow creating a file symlink');
-    return;
-  }
-  assert.equal(resolveVideo(videos, 'idle.webm'), undefined);
-  assert.equal(resolve(action).video, undefined);
+  await t.test('rejects a file symlink outside the video root', t => {
+    const external = join(runtime, 'idle.webm');
+    writeFileSync(external, '');
+    try {
+      symlinkSync(external, join(videos, 'idle.webm'));
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+      t.skip('Windows did not allow creating a file symlink');
+      return;
+    }
+    assert.equal(resolveVideo(videos, 'idle.webm'), undefined);
+    assert.equal(resolve(action).video, undefined);
+  });
 });
 
 function bridge(t) {
@@ -1109,7 +1115,7 @@ function bridge(t) {
   const hook = (event, fields = {}, invalidInput) => {
     const result = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
       input: invalidInput ?? JSON.stringify({ conversationId: 'test-session', hookEventName: event, ...fields }),
-      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime },
+      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '1' },
       encoding: 'utf8',
       timeout: 2000
     });
@@ -1124,6 +1130,107 @@ function bridge(t) {
   hook.runtime = runtime;
   return hook;
 }
+
+test('auto-start launches desktop pet with Antigravity, respects dismissal and cooldown, and wires UI', t => {
+  const runtime = mkdtempSync(join(tmpdir(), 'gemini-autostart-'));
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  writeJson(join(runtime, 'unified-config.json'), { showPet: true, autoStartDesktop: true });
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { claimAutoStartAttempt, clearAutoStartDismissed, isAutoStartDismissed, markAutoStartDismissed, readJson, writeJson } from './scripts/runtime-paths.mjs';
+    import { maybeAutoStartDesktop } from './scripts/hook-bridge.mjs';
+    import { t } from './sidecars/gemini_chan/i18n.mjs';
+    const runtime = process.env.GEMINI_CHAN_DATA_DIR;
+    const configPath = join(runtime, 'unified-config.json');
+    const autoStartPath = join(runtime, 'desktop-autostart.json');
+    const pidPath = join(runtime, 'desktop-pet.pid');
+    let launches = 0;
+    let launchedHostPid;
+    const launcher = (_sibling, options) => { launches++; launchedHostPid = options.hostPid; return true; };
+    const hostPid = 4242;
+    const options = { configPath, autoStartPath, pidPath, launcher, signal: () => {}, hostPid };
+
+    // Auto-start is opt-in: an absent setting must never launch the pet.
+    writeJson(configPath, { showPet: true });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 900_000, options), false);
+    assert.equal(launches, 0);
+    writeJson(configPath, { showPet: true, autoStartDesktop: true });
+
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_000, options), true);
+    assert.equal(launches, 1);
+    // The hook entry binds the pet to the Antigravity host PID so it exits
+    // when the host dies instead of becoming an orphan.
+    assert.equal(launchedHostPid, hostPid);
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_000_001, options), false);
+    assert.equal(launches, 1);
+    assert.ok(readJson(autoStartPath).lastAttemptAt === 1_000_000);
+
+    markAutoStartDismissed(null, autoStartPath, 1_060_000);
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_062_000, options), false);
+    assert.equal(maybeAutoStartDesktop('PreInvocation', 1_080_000, options), false);
+    assert.equal(launches, 1);
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_080_000, options), true);
+    assert.equal(launches, 2);
+    // A new hostPid must not inherit a previous host's dismissal.
+    markAutoStartDismissed(7777, autoStartPath, 1_085_000);
+    assert.equal(isAutoStartDismissed(autoStartPath, 1_086_000, () => {}, 7777), true);
+    assert.equal(claimAutoStartAttempt(autoStartPath, 1_086_000, undefined, { currentHostPid: 7777, respectDismissal: true }), false);
+    assert.ok(readJson(autoStartPath).dismissedAt === 1_085_000);
+    assert.equal(isAutoStartDismissed(autoStartPath, 1_086_000, () => {}, 8888), false);
+    clearAutoStartDismissed(autoStartPath);
+    assert.equal(readJson(autoStartPath).dismissedAt, null);
+
+    // Windows: skip launch and attempt recording if no live sidecar/host pair is recorded.
+    const hostPath = join(runtime, 'desktop-host.json');
+    const windows = { ...options, hostPid: undefined, platform: 'win32', hostPath };
+    const before = readFileSync(autoStartPath, 'utf8');
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_095_000, windows), false);
+    writeJson(hostPath, { hostPid: 5151, sidecarPid: 5252 });
+    for (const dead of [5151, 5252]) {
+      const signal = pid => { if (pid === dead) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); };
+      assert.equal(maybeAutoStartDesktop('SessionStart', 1_095_000, { ...windows, signal }), false);
+    }
+    assert.equal(readFileSync(autoStartPath, 'utf8'), before);
+    assert.equal(launches, 2);
+    // When both are alive, bind to the recorded host instead of the hook's parent PID.
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_095_000, windows), true);
+    assert.equal(launches, 3);
+    assert.equal(launchedHostPid, 5151);
+
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_100_000, {
+      ...options, env: { GEMINI_CHAN_DISABLE_AUTOSTART: '1' }
+    }), false);
+    writeJson(configPath, { showPet: true, autoStartDesktop: false });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_100_000, options), false);
+    writeJson(configPath, { showPet: false, showQuotaRing: false, showContextRing: false, autoStartDesktop: true });
+    assert.equal(maybeAutoStartDesktop('SessionStart', 1_100_000, options), false);
+
+    const html = readFileSync(join('sidecars/gemini_chan/index.html'), 'utf8');
+    assert.match(html, /id="pref-autoStartDesktop"/);
+    const app = readFileSync(join('sidecars/gemini_chan/app.js'), 'utf8');
+    assert.match(app, /settingSwitches = \\[[^\\]]*'autoStartDesktop'/);
+    const desktop = readFileSync(join('desktop/main.mjs'), 'utf8');
+    assert.match(desktop, /shared\\('Auto-Start with Antigravity', 'autoStartDesktop'\\)/);
+    assert.match(desktop, /currentDesktopHost\\(process\\.env\\.GEMINI_CHAN_HOST_PID\\)/);
+    assert.match(desktop, /markAutoStartDismissed\\(hostPid\\)/);
+    // Closing from either the menu or taskbar records user dismissal.
+    assert.match(desktop, /onClose: quitByUser/);
+    assert.match(desktop, /label\\('Close All Desktop Windows'\\), click: quitByUser/);
+    const sidecar = readFileSync(join('sidecars/gemini_chan/main.mjs'), 'utf8');
+    assert.match(sidecar, /recordDesktopHost\\(\\)/);
+    assert.match(sidecar, /GEMINI_CHAN_DISABLE_AUTOSTART !== '1'/);
+    assert.notEqual(t('zh', 'Auto-Start with Antigravity'), 'Auto-Start with Antigravity');
+  `], {
+    cwd: root,
+    env: { ...process.env, HOME: runtime, USERPROFILE: runtime,
+      GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '0' },
+    encoding: 'utf8',
+    timeout: 5000
+  });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+});
 
 test('desktop character loader resolves the shared assets and merges custom quotes', t => {
   const { runtime } = bridge(t);
@@ -1235,7 +1342,7 @@ test('desktop character loader accepts legacy PNG frames and WebP or PNG sprite 
   assert.throws(() => load(sheet, { ...idle, frames: ['../idle_01.png'] }), /Invalid character frame/);
 });
 
-test('desktop discovers WebM assets, keeps PNG fallback and validates configured paths', t => {
+test('desktop discovers WebM assets, keeps PNG fallback and validates configured paths', async t => {
   const { runtime } = bridge(t);
   const framesDir = join(runtime, 'frames');
   const videosDir = join(runtime, 'videos');
@@ -1266,17 +1373,19 @@ test('desktop discovers WebM assets, keeps PNG fallback and validates configured
   for (const video of ['../idle.webm', '..\\idle.webm', '/idle.webm', 'idle.mp4', null]) {
     assert.throws(() => load({ ...idle, video }), /Invalid character video/);
   }
-  const external = join(runtime, 'external.webm');
-  writeFileSync(external, '');
-  try {
-    symlinkSync(external, join(videosDir, 'escape.webm'));
-  } catch (error) {
-    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
-    t.diagnostic('Windows did not allow creating a file symlink');
-    return;
-  }
-  assert.throws(() => load({ ...idle, video: 'escape.webm' }), /Invalid character video/);
-  assert.throws(() => load({ ...idle, id: 'escape' }), /Invalid character video/);
+  await t.test('rejects a file symlink outside the video root', t => {
+    const external = join(runtime, 'external.webm');
+    writeFileSync(external, '');
+    try {
+      symlinkSync(external, join(videosDir, 'escape.webm'));
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+      t.skip('Windows did not allow creating a file symlink');
+      return;
+    }
+    assert.throws(() => load({ ...idle, video: 'escape.webm' }), /Invalid character video/);
+    assert.throws(() => load({ ...idle, id: 'escape' }), /Invalid character video/);
+  });
 });
 
 test('desktop log truncates at 512 KiB and retains the new entry', t => {
@@ -1573,6 +1682,7 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   assert.ok(existsSync(join(installed, 'desktop/main.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-engine.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-display.mjs')));
+  assert.deepEqual(readFileSync(join(installed, 'README.vi.md')), readFileSync(join(root, 'README.vi.md')));
   for (const file of ['gemini-chan-preview.gif', 'states-showcase.png']) {
     const relative = join('docs', 'images', file);
     assert.deepEqual(readFileSync(join(installed, relative)), readFileSync(join(root, relative)));
@@ -1615,6 +1725,72 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   assert.ifError(native.error);
   assert.equal(native.status, 0, native.stderr);
   assert.equal(existsSync(join(nativeRuntime, 'desktop-launcher.json')), false);
+});
+
+test('install.mjs auto-merges into existing T3 Code configs, stays silent without ~/.t3, and start-desktop CLI manages lifecycle', async t => {
+  const { runtime } = bridge(t);
+  const cleanHome = join(runtime, 'clean-home'), cleanOut = [], cleanErr = [];
+  assert.equal(installPlugin({
+    argv: [], home: cleanHome, env: {}, runtimeDir: join(runtime, 'clean-rt'),
+    launcherPath: join(runtime, 'clean-launch.json'), stdout: { write: s => cleanOut.push(s) }, stderr: { write: s => cleanErr.push(s) }
+  }), 0, cleanErr.join(''));
+  assert.deepEqual(cleanErr, []);
+  assert.equal(existsSync(join(cleanHome, '.t3')), false);
+  assert.match(cleanOut.join(''), /Restart Antigravity and open Gemini-chan in the side panel/);
+
+  const home = join(runtime, 'home');
+  const t3ConfigA = join(home, '.t3/userdata/providers/antigravity/prov-a/config');
+  const t3ConfigB = join(home, '.t3/userdata/providers/antigravity/prov-b/config');
+  const customConfig = join(runtime, 'custom-acp/config');
+  mkdirSync(t3ConfigA, { recursive: true });
+  mkdirSync(join(home, '.t3/userdata/providers/antigravity/prov-b/antigravity-acp'), { recursive: true });
+  mkdirSync(customConfig, { recursive: true });
+
+  const pluginsRoot = join(home, '.gemini/config/plugins');
+  writeJson(join(t3ConfigA, 'plugins.json'), {
+    inherits: [{ path: '/shared/plugins.json' }],
+    entries: [{ path: '/other' }, { path: pluginsRoot, include_only: ['other'], exclude: ['gemini-chan', 'blocked'] }]
+  });
+
+  assert.deepEqual(parseInstallArgs([]), { registerConfigs: [], t3Code: 'auto', help: false });
+  assert.deepEqual(discoverT3CodeConfigDirs({ home, env: {} }), [t3ConfigA, t3ConfigB]);
+  assert.equal(installPlugin({
+    argv: ['--no-t3-code'], home, env: {}, runtimeDir: join(runtime, 'rt'), launcherPath: join(runtime, 'l.json'),
+    stdout: { write() {} }, stderr: { write() {} }
+  }), 0);
+  assert.equal(existsSync(join(t3ConfigB, 'plugins.json')), false);
+
+  assert.equal(installPlugin({
+    argv: [`--register-config=${customConfig}`], home, env: {}, runtimeDir: join(runtime, 'rt'),
+    launcherPath: join(runtime, 'l.json'), stdout: { write() {} }, stderr: { write() {} }
+  }), 0);
+  assert.deepEqual(readJson(join(t3ConfigA, 'plugins.json')).entries[1], {
+    path: pluginsRoot, include_only: ['other', 'gemini-chan'], exclude: ['blocked']
+  });
+  for (const dir of [t3ConfigB, customConfig]) {
+    assert.deepEqual(readJson(join(dir, 'plugins.json')), { entries: [{ path: pluginsRoot, include_only: ['gemini-chan'] }] });
+  }
+  registerPluginInConfig(t3ConfigB, pluginsRoot, { home });
+  assert.equal(readJson(join(t3ConfigB, 'plugins.json')).entries.length, 1);
+
+  const configPath = join(runtime, 'unified-config.json');
+  setUnifiedConfig({ showPet: false, showQuotaRing: false, showContextRing: false }, configPath);
+  let running = false, out = [], err = [];
+  const io = {
+    configPath, stdout: { write: s => out.push(s) }, stderr: { write: s => err.push(s) },
+    controller: {
+      status: () => ({ available: true, running }),
+      ensureRunning: async () => ({ available: true, running: (running = true) }),
+      ensureStopped: async () => ({ available: true, running: (running = false) }),
+      toggle: async () => ({ available: true, running: (running = !running) })
+    }
+  };
+  assert.deepEqual(parseDesktopCliArgs(['status', '--json']), { action: 'status', json: true, help: false });
+  assert.equal(await runDesktopCli(['start', '--json'], io), 0);
+  assert.equal(JSON.parse(out.at(-1)).running, true);
+  assert.ok(desktopMask(readUnifiedConfig(configPath)) > 0);
+  assert.equal(await runDesktopCli(['stop'], io), 0);
+  assert.match(out.at(-1), /stopped/i);
 });
 
 test('desktop toggle probes PID liveness, launches once and requests a clean quit', async t => {
@@ -2352,12 +2528,34 @@ test('Context uses the latest model turn, ignores torn lines and formats all thr
   const gemini = parseContext(planner(151_800, { model: 'gemini-4-neon-medium', context_limit: 1_000_000 }));
   assert.equal(gemini.contextLimit, 1_000_000);
   assert.equal(gemini.text, '152k');
-  assert.deepEqual(gemini.details, ['151.8k / 1M (15.2%)', 'gemini-4-neon-medium']);
+  assert.equal(gemini.model, 'gemini-4-neon-medium');
+  assert.equal(gemini.modelLabel, 'Gemini 4 Neon');
+  assert.deepEqual(gemini.details, ['151.8k / 1M (15.2%)', 'Gemini 4 Neon']);
   assert.equal(gemini.tone, 'warm');
   assert.equal(parseContext(planner(301_000, { model: 'gemini-4-neon-medium' })).tone, 'high');
   assert.equal(parseContext(planner(71_000, { context_limit: 100_000 })).tone, 'high');
   assert.equal(parseContext(planner(40_000, { context_limit: 100_000 })).tone, 'warm');
   assert.equal(parseContext('null\n{}\n'), null);
+});
+
+test('Context hides thinking levels and keeps model names and variants', () => {
+  for (const [model, label] of [
+    ['Claude Sonnet 5.5 (High)', 'Claude Sonnet 5.5'],
+    ['claude-opus-5-5-max', 'Claude Opus 5.5'],
+    ['gemini-3.5-flash-extra-low', 'Gemini 3.5 Flash'],
+    ['gemini-3.8-flash-tiered', 'Gemini 3.8 Flash'],
+    ['gemini-4-hydrogen-xlow', 'Gemini 4 Hydrogen'],
+    ['gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen'],
+    ['gpt-oss-120b-medium', 'Gpt Oss 120b'],
+    ['gemini-2.5-flash-lite', 'Gemini 2.5 Flash Lite'],
+    ['gemini-2.5-flash-thinking', 'Gemini 2.5 Flash Thinking'],
+    ['gemini-3-flash-preview', 'Gemini 3 Flash Preview'],
+    ['gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'],
+  ]) {
+    const context = parseContext(planner(1000, { model }));
+    assert.equal(context.modelLabel, label, model);
+    assert.equal(context.details[1], label, model);
+  }
 });
 
 test('Context reader selects by mtime and reuses the parsed snapshot until mtime or size changes', t => {
@@ -2477,6 +2675,7 @@ test('Context reads SQLite model and actual window, then falls back through a tr
   writeFileSync(join(appData, 'antigravity_state.pbtxt'), 'last_selected_agent_model: MODEL_PLACEHOLDER_M525');
   const fromState = engine.read(target);
   assert.equal(fromState.model, 'gemini-4-hydrogen-high');
+  assert.equal(fromState.modelLabel, 'Gemini 4 Hydrogen');
   assert.equal(fromState.contextLimit, 256_000);
   if (!Database) return;
 
@@ -2501,6 +2700,7 @@ test('Context reads SQLite model and actual window, then falls back through a tr
     db.exec('ROLLBACK');
     const fromDb = engine.read(target);
     assert.equal(fromDb.model, 'gemini-4-carbon-high');
+    assert.equal(fromDb.modelLabel, 'Gemini 4 Carbon');
     assert.equal(fromDb.contextLimit, 1_000_000);
   } finally {
     db.close();
@@ -2523,7 +2723,8 @@ test('Context maps Gemini 4 Neon and refreshes plugin skill counts after ten sec
   skill(plugins, 'shared');
   skill(plugins, 'one');
   skill(join(appData, 'builtin', 'skills'), 'built-in');
-  writeFileSync(join(appData, 'antigravity_state.pbtxt'), 'last_selected_agent_model: MODEL_PLACEHOLDER_M537');
+  const statePath = join(appData, 'antigravity_state.pbtxt');
+  writeFileSync(statePath, 'last_selected_agent_model: MODEL_PLACEHOLDER_M537');
   writeFileSync(join(logs, 'transcript_full.jsonl'),
     JSON.stringify({ type: 'USER_INPUT', step_index: 0, content: 'Hello' }) + '\n');
 
@@ -2532,7 +2733,7 @@ test('Context maps Gemini 4 Neon and refreshes plugin skill counts after ten sec
   const target = engine.select('neon', appData);
   const first = engine.read(target);
   assert.equal(first.model, 'gemini-4-neon-high');
-  assert.equal(first.modelLabel, 'Gemini 4 Neon High');
+  assert.equal(first.modelLabel, 'Gemini 4 Neon');
   assert.equal(first.skillsCount, 3);
   skill(plugins, 'two');
   now += 9999;
@@ -2542,6 +2743,12 @@ test('Context maps Gemini 4 Neon and refreshes plugin skill counts after ten sec
   assert.equal(next.skillsCount, 4);
   assert.notEqual(next.etag, first.etag);
   assert.equal(next.usedTokens, first.usedTokens);
+
+  writeFileSync(statePath, 'last_selected_agent_model: MODEL_PLACEHOLDER_M533');
+  utimesSync(statePath, 1, 1);
+  const afterSwitch = engine.read(target);
+  assert.equal(afterSwitch.model, 'gemini-4-neon-medium');
+  assert.equal(afterSwitch.modelLabel, first.modelLabel);
 });
 
 test('sidebar publishes an atomic Context summary and desktop uses it only while fresh and in scope', t => {
@@ -2901,7 +3108,7 @@ test('unified configuration migrates legacy files once and preserves all eight v
     language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
     side: 'right', scale: 1.2, skin: 'auto', quotaSelection: 'claude:weekly', contextRingMode: 'percent',
     showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false,
-    checkUpdates: true, autoMode: true, pinned: null, revision: 1,
+    checkUpdates: true, autoMode: true, autoStartDesktop: false, pinned: null, revision: 1,
     weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0], weeklyQuotaSegments: 7
   });
   assert.equal(readPresentation(oldPresentation).showPet, false);
@@ -3811,6 +4018,25 @@ test('desktop switches at the loop boundary, retains only the latest target, and
     choose('coding', undefined, true);
     a.decode();
   }
+  choose('dangling');
+  assert.equal(b.src, 'dangling.webm');
+  b.decode();
+  b.currentTime = 1.2;
+  choose('idle');
+  assert.equal(a.src, 'idle.webm', 'releasing a drag exits dangling immediately instead of floating until loop end');
+  a.decode();
+  choose('sleeping');
+  assert.equal(b.src, 'sleeping.webm');
+  b.decode();
+  b.currentTime = 2.4;
+  choose('thinking');
+  assert.equal(a.src, 'thinking.webm', 'waking from sleeping starts work or interaction immediately');
+  a.decode();
+  a.currentTime = 1.5;
+  choose('idle');
+  assert.equal(a.loop, false, 'work-to-idle still waits for loop boundary');
+  video.flush();
+  assert.equal(b.src, 'idle.webm', 'flush completes a pending work-to-idle transition immediately when a toy starts');
 });
 
 test('feather wand separates grip and tail inertia and classifies distance, flicks and cooldown', () => {
@@ -3930,6 +4156,82 @@ test('desktop parent watchdog ignores standalone launches and exits only after E
   check();
   assert.equal(quits, 1);
   stop();
+});
+
+test('watchDesktopParent rebinds to a restarted host and currentDesktopHost returns null for orphans', t => {
+  const { runtime } = bridge(t);
+  const hostPath = join(runtime, 'desktop-host.json');
+  writeJson(hostPath, { hostPid: 200, sidecarPid: 201 });
+  const dead = new Set();
+  const signal = pid => {
+    if (dead.has(pid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  };
+  assert.equal(currentDesktopHost(100, hostPath, signal), 200);
+  let check;
+  let quits = 0;
+  const stop = watchDesktopParent('100', () => { quits++; }, {
+    hostPath, signal,
+    schedule(callback) { check = callback; return { unref() {} }; }
+  });
+  writeJson(hostPath, { hostPid: 300, sidecarPid: 301 });
+  check();
+  assert.equal(quits, 0);
+  dead.add(301);
+  check();
+  assert.equal(quits, 1);
+  dead.add(300);
+  dead.add(100);
+  assert.equal(currentDesktopHost(100, hostPath, signal), null);
+  stop();
+});
+
+test('electronExecutable and launchDesktopDetached anchor executables to approved install roots', t => {
+  const { runtime } = bridge(t);
+  const approvedRoot = join(runtime, 'approved-runtime');
+  const unapprovedCheckout = join(runtime, 'unapproved-checkout');
+  const sibling = join(runtime, 'sibling-desktop');
+  const launcherPath = join(runtime, 'desktop-launcher.json');
+  const pidPath = join(runtime, 'desktop-pet.pid');
+  mkdirSync(sibling, { recursive: true });
+  writeJson(join(sibling, 'package.json'), {});
+  const makeElectron = dir => {
+    const bin = join(dir, 'node_modules', '.bin');
+    const electron = join(dir, 'node_modules', 'electron');
+    const dist = join(electron, 'dist');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(dist, { recursive: true });
+    writeJson(join(dir, 'package.json'), {});
+    const exeName = process.platform === 'darwin'
+      ? join('Electron.app', 'Contents', 'MacOS', 'Electron')
+      : process.platform === 'win32' ? 'electron.exe' : 'electron';
+    writeFileSync(join(bin, process.platform === 'win32' ? 'electron.cmd' : 'electron'), '');
+    writeFileSync(join(electron, 'path.txt'), exeName);
+    const exe = join(dist, exeName);
+    mkdirSync(dirname(exe), { recursive: true });
+    writeFileSync(exe, '', { mode: 0o755 });
+    return exe;
+  };
+  makeElectron(unapprovedCheckout);
+  writeJson(launcherPath, { desktopDir: unapprovedCheckout });
+  assert.equal(electronExecutable(unapprovedCheckout, process.platform, { approvedRoots: [approvedRoot] }), undefined);
+  assert.equal(launchDesktopDetached(sibling, {
+    launcherPath, pidPath, runtimeDir: approvedRoot, signal: () => {},
+    launch: () => assert.fail('Unapproved checkout executable must not launch')
+  }), false);
+
+  const approvedExe = makeElectron(approvedRoot);
+  assert.equal(electronExecutable(approvedRoot, process.platform, { approvedRoots: [approvedRoot] }), approvedExe);
+  const missingSibling = join(runtime, 'missing-sibling-desktop');
+  assert.equal(launchDesktopDetached(missingSibling, {
+    launcherPath, pidPath, runtimeDir: approvedRoot, signal: () => {},
+    launch: () => assert.fail('Unapproved checkout appDirectory must not launch')
+  }), false);
+  let launchedFile;
+  assert.equal(launchDesktopDetached(sibling, {
+    launcherPath, pidPath, runtimeDir: approvedRoot, signal: () => {},
+    launch(file) { launchedFile = file; return { once() {}, unref() {} }; }
+  }), true);
+  assert.equal(launchedFile, approvedExe);
 });
 
 test('dead and incomplete stale locks are reclaimed, while a live owner keeps its lock past two seconds', t => {
@@ -5936,11 +6238,21 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
       };
     }
   `);
+  const quotaClientUrl = 'data:text/javascript,' + encodeURIComponent(`
+    export async function fetchAgyQuota(options) {
+      return typeof globalThis.mockQuota === 'function'
+        ? await globalThis.mockQuota(options)
+        : (globalThis.mockQuota ?? { available: false, windows: {} });
+    }
+  `);
   const loader = `
     export function resolve(name, context, next) {
       if (name === 'electron') return { url: ${JSON.stringify(electronUrl)}, shortCircuit: true };
       if (name === './x11-input-shape.mjs' && context.parentURL.endsWith('/desktop/main.mjs')) {
         return { url: ${JSON.stringify(shapeUrl)}, shortCircuit: true };
+      }
+      if (name === '../sidecars/gemini_chan/quota-client.mjs' && context.parentURL.endsWith('/desktop/quota-fallback.mjs')) {
+        return { url: ${JSON.stringify(quotaClientUrl)}, shortCircuit: true };
       }
       return next(name, context);
     }
@@ -7109,4 +7421,141 @@ test('desktop waits out a completion clip across 22:00 and saves outfit choices 
     assert.equal(readUnifiedConfig().skin, 'pajamas');
     assert.equal(cat.invoke('init').activeSkinId, 'pajamas');
   `, {}, pajamasFixture);
+});
+
+test('hook-bridge records session appDataDir so desktop CTX resolves isolated transcripts without GUI cross-talk', t => {
+  const { runtime } = bridge(t);
+  const stateFile = join(runtime, 'state.json');
+  const isolatedHost = join(runtime, 't3/providers/antigravity/abc/antigravity-acp');
+  const guiHost = join(runtime, 'gui-antigravity');
+  const convId = 'acp-session-42';
+  const logsDir = join(isolatedHost, 'brain', convId, '.system_generated', 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  mkdirSync(join(guiHost, 'brain'), { recursive: true });
+  const transcriptPath = join(logsDir, 'transcript_full.jsonl');
+  writeFileSync(transcriptPath, [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Hello' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 42000, cache_read_tokens: 38000, output_tokens: 1200 })
+  ].join('\n') + '\n');
+
+  assert.equal(resolveHookAppDataDir({ transcriptPath }), isolatedHost);
+  assert.equal(resolveHookAppDataDir({ conversationId: convId }, { ANTIGRAVITY_APP_DATA_DIR: isolatedHost, ANTIGRAVITY_CONVERSATION_ID: 'other' }), null);
+  assert.equal(resolveHookAppDataDir({ transcriptPath: 'relative/brain/a/transcript.jsonl' }, {}), null);
+
+  const hookRun = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+    input: JSON.stringify({ hookEventName: 'PreToolUse', conversationId: convId, transcriptPath, toolCall: { name: 'run_command' } }),
+    env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '1', ANTIGRAVITY_APP_DATA_DIR: '' },
+    encoding: 'utf8', timeout: 5000
+  });
+  assert.equal(hookRun.status, 0);
+  const stored = readJson(stateFile);
+  assert.equal(stored.sessions[convId].appDataDir, isolatedHost);
+
+  const now = Date.now(), activeFile = join(runtime, 'active-conversation.json'), contextFile = join(runtime, 'context-snapshot.json');
+  writeJson(activeFile, { conversationId: 'old-gui', appDataDir: guiHost, activatedAt: now - 30_000, updatedAt: now - 30_000 });
+  writeJson(contextFile, {
+    context: { conversationId: convId, available: false, isEmpty: true, usedTokens: 0, etag: 'stale' },
+    appDataDir: guiHost, activity: stored.sessions[convId].eventId, updatedAt: now
+  });
+
+  const adapter = createAntigravityAdapter(loadCharacter({ ...characterPack, skin: 'default' }), {
+    stateFile, quotaFile: join(runtime, 'quota-snapshot.json'), refreshFile: join(runtime, 'quota-refresh.json'),
+    activeConversationFile: activeFile, contextFile, clock: () => now
+  });
+  const snap = adapter.snapshot(false, 'gemini:5h', true);
+  assert.equal(snap.conversationId, convId);
+  assert.equal(snap.context.usedTokens, 81200);
+});
+
+test('desktop quota fallback yields to active sidecar, follows isolated usage-home tokens, retries failures, and wires desktop main', async t => {
+  const { runtime } = bridge(t);
+  const home = join(runtime, 'home');
+  const providerDir = join(home, '.t3/userdata/providers/antigravity/prov-live');
+  const acpAppData = join(providerDir, 'antigravity-acp'), usageHome = join(providerDir, 'usage-home');
+  mkdirSync(acpAppData, { recursive: true });
+  mkdirSync(join(usageHome, '.gemini/antigravity-cli'), { recursive: true });
+  writeFileSync(join(usageHome, '.gemini/antigravity-cli/antigravity-oauth-token'), 'oauth-token', { mode: 0o600 });
+
+  const fakeAgy = join(runtime, 'agy');
+  const payload = JSON.stringify(usagePayload({
+    buckets: [usageBucket('gemini-weekly', 0.71, late), usageBucket('gemini-5h', 0.91, late)]
+  }));
+  writeFileSync(fakeAgy, `#!/bin/sh
+if [ "$HOME" = '${usageHome}' ] && [ -n "$SSH_TTY" ] && [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ "$XDG_CONFIG_HOME" = '${usageHome}/.config' ] && [ "$1" = "usage" ]; then
+  printf '%s\\n' '${payload}'; exit 0
+fi
+echo 'Please sign in' >&2; exit 1
+`, { mode: 0o755 });
+
+  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: fakeAgy, PATH: '' }, home: runtime, platform: 'linux' }), fakeAgy);
+  assert.equal(resolveAgyExecutable({ env: { GEMINI_CHAN_AGY_BIN: 'rel/agy', PATH: '' }, home: runtime, platform: 'linux' }), undefined);
+
+  const hostEnv = { HOME: home, PATH: '', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+  assert.deepEqual(await fetchAgyQuota({ executable: fakeAgy, home, platform: 'linux', env: hostEnv }), emptyQuota);
+  const isolatedQuota = await fetchAgyQuota({ executable: fakeAgy, home, usageHome, platform: 'linux', env: hostEnv });
+  assert.equal(isolatedQuota.windows.geminiWeekly.fraction, 0.71);
+
+  const stateFile = join(runtime, 'state.json'), activeFile = join(runtime, 'active-conversation.json');
+  const quotaFile = join(runtime, 'quota-snapshot.json');
+  let now = 1_700_000_000_000;
+  const seenHomes = [];
+  const poller = createDesktopQuotaPoller({
+    quotaFile, stateFile, activeConversationFile: activeFile, home, env: hostEnv, clock: () => now,
+    fetchQuota: ({ signal, usageHome: candidate }) => {
+      seenHomes.push(candidate ?? null);
+      return fetchAgyQuota({ executable: fakeAgy, signal, home, usageHome: candidate, platform: 'linux', env: hostEnv });
+    }
+  });
+
+  // Yields completely while an IDE sidecar heartbeat is fresh
+  writeJson(quotaFile, { quota: emptyQuota, quotaUpdatedAt: 0, updatedAt: now - 5_000 });
+  assert.equal(hasActiveSidecarQuota(readJson(quotaFile), now), true);
+  assert.equal(await poller.refresh({ force: true }), false);
+  assert.equal(seenHomes.length, 0);
+
+  // Active T3 session queries its sibling usage-home directly on try #1
+  now += 25_000;
+  writeJson(stateFile, { latestConversationId: 'c1', sessions: { c1: { conversationId: 'c1', appDataDir: acpAppData, updatedAt: now } } });
+  assert.equal(preferredActiveUsageHome({ stateFile, activeConversationFile: activeFile, now }), usageHome);
+  assert.equal(await poller.refresh({ force: false }), true);
+  assert.deepEqual(seenHomes, [usageHome]);
+  assert.equal(readJson(quotaFile).source, 'desktop');
+
+  // Native agy session tries default HOME first, then falls back to usage-home when signed out
+  seenHomes.length = 0;
+  now += 5_000;
+  writeJson(stateFile, { latestConversationId: 'c2', sessions: { c2: { conversationId: 'c2', appDataDir: join(home, '.gemini/antigravity'), updatedAt: now } } });
+  assert.equal(preferredActiveUsageHome({ stateFile, activeConversationFile: activeFile, now }), null);
+  assert.equal(await poller.refresh({ force: true }), true);
+  assert.deepEqual(seenHomes, [null, usageHome]);
+  poller.stop();
+
+  // Aborts cleanly on stop and retries transient failures
+  let aborted = false, attempts = 0;
+  const abortPoller = createDesktopQuotaPoller({
+    quotaFile: join(runtime, 'abort.json'), stateFile, clock: () => now,
+    fetchQuota: ({ signal }) => new Promise(r => signal.addEventListener('abort', () => { aborted = true; r(emptyQuota); }, { once: true }))
+  });
+  const pending = abortPoller.refresh({ force: true });
+  abortPoller.stop();
+  assert.equal(await pending, false);
+  assert.equal(aborted, true);
+
+  const retryFile = join(runtime, 'retry.json');
+  const retryPoller = createDesktopQuotaPoller({
+    quotaFile: retryFile, stateFile, home: join(runtime, 'empty'), env: {}, clock: () => now, retryIntervalMs: 20,
+    fetchQuota: async () => (++attempts >= 2 ? isolatedQuota : emptyQuota)
+  });
+  retryPoller.start();
+  for (let i = 0; i < 40 && !readJson(retryFile)?.quota?.available; i++) await new Promise(r => setTimeout(r, 10));
+  retryPoller.stop();
+  assert.equal(readJson(retryFile)?.quota?.available, true);
+
+  runDesktopMain(t, { showPet: false, showQuotaRing: true, showContextRing: false }, `
+    const { quotaSnapshotPath } = await import('./scripts/runtime-paths.mjs');
+    await eventually(() => readJson(quotaSnapshotPath)?.quota?.windows?.gemini5h?.fraction === 0.64);
+    globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.72, resetTime: null } } };
+    quota.send('report-quota');
+    await eventually(() => readJson(quotaSnapshotPath)?.quota?.windows?.gemini5h?.fraction === 0.72);
+  `, {}, `globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.64, resetTime: null } } };`);
 });

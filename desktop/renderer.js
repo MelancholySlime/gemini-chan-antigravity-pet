@@ -571,11 +571,14 @@ function render(next) {
   }
   const actionChanged = previous?.action.id !== next.action.id || previous.playbackToken !== next.playbackToken;
   const selectionChanged = previous?.actionSelectionRevision !== next.actionSelectionRevision;
+  const toyStarted = Boolean(next.toy) && !previous?.toy;
+  const immediate = selectionChanged || toyStarted || next.immediateAction || document.hidden || motion.matches;
   const patted = previous && previous.patCount !== next.patCount;
   if (next.showPet && (actionChanged || visibilityChanged || refreshSkin || selectionChanged)) {
-    video.load(next.action, next.playbackToken, refreshSkin,
-      selectionChanged || next.immediateAction || document.hidden || motion.matches);
+    video.load(next.action, next.playbackToken, refreshSkin, immediate);
     refreshSkin = false;
+  } else if (next.showPet && immediate) {
+    video.flush?.();
   }
   if (visibilityChanged || motionChanged || next.overlayRestored) syncAnimation();
   if (patted && next.showPet) {

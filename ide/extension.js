@@ -13,10 +13,10 @@ const ALLOWED_CHILD_ENV_KEYS = new Set([
   'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LANGUAGE', 'TZ',
   'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP',
   'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
-  'DBUS_SESSION_BUS_ADDRESS',
+  'DBUS_SESSION_BUS_ADDRESS', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR',
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
   'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
-  'GEMINI_CHAN_DATA_DIR'
+  'GEMINI_CHAN_DATA_DIR', 'GEMINI_CHAN_AGY_BIN', 'GEMINI_CHAN_DISABLE_AUTOSTART', 'T3_USERDATA_DIR'
 ]);
 
 const ALLOWED_METHODS = new Set(['GET', 'POST']);
@@ -318,14 +318,20 @@ class IdeDaemonClient {
 
   async ensureConnected() {
     if (this.disposed) throw new Error('IDE daemon client is disposed.');
-    if (this.socket && !this.socket.destroyed && this.connectPromise) {
-      return this.connectPromise;
-    }
-    this.connectPromise = this._connectOrSpawn().catch((err) => {
+    if (this.connectPromise) {
+      if (!this.socket || !this.socket.destroyed) {
+        return this.connectPromise;
+      }
       this.connectPromise = null;
+    }
+    const attempt = this._connectOrSpawn().catch((err) => {
+      if (this.connectPromise === attempt) {
+        this.connectPromise = null;
+      }
       throw err;
     });
-    return this.connectPromise;
+    this.connectPromise = attempt;
+    return attempt;
   }
 
   async _connectOrSpawn() {
@@ -470,16 +476,18 @@ class IdeDaemonClient {
 
       const onDisconnect = (err) => {
         clearTimeout(timer);
+        const reason = err instanceof Error ? err.message : 'Daemon connection closed';
         if (this.socket === socket) {
           this.socket = null;
           this.connectPromise = null;
         }
-        const reason = err instanceof Error ? err.message : 'Daemon connection closed';
-        for (const [, entry] of this.pending) {
-          clearTimeout(entry.timer);
-          entry.reject(new Error(reason));
+        for (const [reqId, entry] of this.pending) {
+          if (!entry.socket || entry.socket === socket) {
+            clearTimeout(entry.timer);
+            this.pending.delete(reqId);
+            entry.reject(new Error(reason));
+          }
         }
-        this.pending.clear();
         if (!settled) {
           settled = true;
           reject(new Error(reason));
@@ -493,7 +501,8 @@ class IdeDaemonClient {
 
   async _sendRpc(payload, timeoutMs = 15000) {
     await this.ensureConnected();
-    if (!this.socket || this.socket.destroyed) {
+    const sock = this.socket;
+    if (!sock || sock.destroyed) {
       throw new Error('Daemon socket disconnected');
     }
     const id = this.nextId++;
@@ -502,12 +511,13 @@ class IdeDaemonClient {
         this.pending.delete(id);
         reject(new Error(`Daemon RPC timed out (${payload.type})`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.socket.write(JSON.stringify({ ...payload, id }) + '\n');
+      this.pending.set(id, { resolve, reject, timer, socket: sock });
+      sock.write(JSON.stringify({ ...payload, id }) + '\n');
     });
   }
 
   async request(method, requestPath, body) {
+    const beforeSocket = this.socket;
     try {
       return await this._sendRpc({
         type: 'sidecar-request',
@@ -517,7 +527,9 @@ class IdeDaemonClient {
       });
     } catch (firstErr) {
       if (this.disposed) throw firstErr;
-      this._closeSocket();
+      if (beforeSocket && this.socket === beforeSocket) {
+        this._closeSocket();
+      }
       return this._sendRpc({
         type: 'sidecar-request',
         method,
