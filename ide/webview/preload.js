@@ -53,6 +53,11 @@
 
   function decodeBase64ToBytes(base64) {
     if (!base64) return new Uint8Array(0);
+    if (typeof Uint8Array.fromBase64 === 'function') {
+      try {
+        return Uint8Array.fromBase64(base64);
+      } catch {}
+    }
     const binary = atob(base64);
     const len = binary.length;
     const bytes = new Uint8Array(len);

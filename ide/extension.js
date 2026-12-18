@@ -413,7 +413,7 @@ class IdeDaemonClient {
     this._closeSocket();
     return new Promise((resolve, reject) => {
       let settled = false;
-      let buffer = '';
+      let pendingChunks = [];
       const socket = net.createConnection(info.endpoint);
       this.socket = socket;
 
@@ -436,11 +436,19 @@ class IdeDaemonClient {
       });
 
       socket.on('data', (chunk) => {
-        buffer += chunk;
-        let idx;
-        while ((idx = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 1);
+        if (chunk.indexOf('\n') < 0) {
+          pendingChunks.push(chunk);
+          return;
+        }
+        const combined = pendingChunks.length > 0 ? pendingChunks.join('') + chunk : chunk;
+        pendingChunks = [];
+        const lines = combined.split('\n');
+        const remainder = lines.pop();
+        if (remainder) {
+          pendingChunks.push(remainder);
+        }
+
+        for (const line of lines) {
           if (!line.trim()) continue;
           let msg;
           try {
@@ -517,6 +525,7 @@ class IdeDaemonClient {
   }
 
   async request(method, requestPath, body) {
+    const timeoutMs = (requestPath === '/api/quota/refresh' || requestPath === '/api/updates/check') ? 65000 : 15000;
     const beforeSocket = this.socket;
     try {
       return await this._sendRpc({
@@ -524,7 +533,7 @@ class IdeDaemonClient {
         method,
         path: requestPath,
         body
-      });
+      }, timeoutMs);
     } catch (firstErr) {
       if (this.disposed) throw firstErr;
       if (beforeSocket && this.socket === beforeSocket) {
@@ -535,7 +544,7 @@ class IdeDaemonClient {
         method,
         path: requestPath,
         body
-      });
+      }, timeoutMs);
     }
   }
 

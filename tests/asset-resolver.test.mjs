@@ -56,7 +56,7 @@ test('both surfaces allowlist only media referenced by known actions across all 
   ]);
   assert.equal(sidecar.fallbackFrame, '/assets/states/idle_01.png');
   assert.equal(desktop.fallbackFrame, pathToFileURL(join(framesDir, 'idle_01.png')).href);
-  const skinUrl = route => route.replace('/packs/skins/', 'gemini-skin://');
+  const skinUrl = route => route.replace('/packs/skins/', 'gemini-skin://gemini/');
   for (const [index, action] of sidecar.actions.entries()) {
     const url = route => route && (route.startsWith('/packs/') ? skinUrl(route)
       : pathToFileURL(sidecar.staticRoutes.get(route)).href);

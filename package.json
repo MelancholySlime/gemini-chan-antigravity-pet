@@ -1,6 +1,6 @@
 {
   "name": "gemini-chan",
-  "version": "1.2.7",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -8,7 +8,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "test": "node --test tests/asset-resolver.test.mjs tests/plugin.test.mjs tests/routine.test.mjs tests/ide-bridge.test.mjs",
+    "test": "node --test tests/asset-resolver.test.mjs tests/character-registry.test.mjs tests/character-selection.test.mjs tests/plugin.test.mjs tests/routine.test.mjs tests/ide-bridge.test.mjs",
     "desktop": "node scripts/start-desktop.mjs",
     "pack:ide": "node ide/scripts/pack-vsix.mjs",
     "install:ide": "node ide/scripts/install-ide.mjs"

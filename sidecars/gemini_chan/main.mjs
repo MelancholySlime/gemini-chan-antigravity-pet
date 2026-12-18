@@ -2,18 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, watchFile } from 'node:fs';
 import { dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverSkinPacks, resolveActiveSkinId, resolveCharacterAssets } from '../../scripts/asset-resolver.mjs';
+import { discoverDuetVideos } from '../../scripts/duet-assets.mjs';
+import { roleDuetMedia } from '../../scripts/role-duet.mjs';
+import { characterForConversation } from '../../scripts/character-selection.mjs';
+import { getCharacter } from '../../scripts/character-registry.mjs';
+import { discoverSkinPacksByCharacter, resolveActiveSkinId, resolveCharacterAssets } from '../../scripts/asset-resolver.mjs';
 import { createDesktopController } from '../../scripts/desktop-pet.mjs';
 import { evaluateRoutine } from '../../scripts/routine.mjs';
-import { createPoseScheduler, isWorkRecovering, leasedWork } from '../../scripts/pose-scheduler.mjs';
+import { createPoseScheduler, isWorkRecovering, leasedWork, workRotation } from '../../scripts/pose-scheduler.mjs';
 import { bubbleDurationMs, minDisplayMs } from '../../desktop/quote-throttle.mjs';
 import { createLogger } from '../../desktop/logger.mjs';
 import { SidecarApp, Response } from 'sidecar_sdk';
-import { findHostAppDataDir } from '../../scripts/context-engine.mjs';
+import { findAppDataDirs, findHostAppDataDir, modelSlug } from '../../scripts/context-engine.mjs';
+import { createCycleApiValueReader, matchesPoolFamily } from '../../scripts/api-value.mjs';
 import {
   claimAutoStartAttempt, claimRoutineGreeting, clearAutoStartDismissed, countRunningHookSessions, customQuotesPath, hookStatePath, quotaRefreshPath, quotaSnapshotPath,
   isConversationId, desktopMask, desktopRuntimeDir, desktopToyPath, displayKeys,
-  readActiveConversation, readContextSnapshot, readHookState, readUnifiedConfig, recordDesktopHost, reportVisibleConversation,
+  readActiveConversation, readContextSnapshot, readHookState, readParallelDuet, readUnifiedConfig, recordDesktopHost, reportVisibleConversation,
   readJson, readRegularText, setUnifiedConfig, settingsPath, toggleDesktopMask, withFileLock, writeAtomic, writeContextSnapshot, writeJson
 } from '../../scripts/runtime-paths.mjs';
 import { createContextSource } from './context.mjs';
@@ -24,7 +29,7 @@ import { quotaName } from './i18n.mjs';
 import { mergeLocalizedQuotes } from './quotes.mjs';
 import { completionCue, soundForAction } from './sfx.mjs';
 import { formatCountdown, formatPercent, weeklyQuotaMeter } from './quota-format.mjs';
-import { boundQuotaTier, emptyQuota, freshQuota, quotaGroups, quotaPool, quotaRefreshIntervalMs, quotaSignals } from './quota.mjs';
+import { boundQuotaTier, emptyQuota, exhaustedQuotaFamilies, freshQuota, quotaGroups, quotaPool, quotaRefreshIntervalMs, quotaSignals } from './quota.mjs';
 import { fetchAgyQuota } from './quota-client.mjs';
 import { createUpdateChecker } from './update-checker.mjs';
 
@@ -58,22 +63,29 @@ const actionIds = actions.map(action => action.id);
 const availableActionIds = new Set(actionIds);
 const videoDirectory = fileURLToPath(new URL('../../assets/videos/', import.meta.url));
 const framesDirectory = fileURLToPath(new URL('../../assets/states/', import.meta.url));
-const skinPacks = discoverSkinPacks();
+const skinPacks = discoverSkinPacksByCharacter();
 const idleState = createIdleCycle([]);
 let assets;
 
-function assetsFor(selection, routine = evaluateRoutine()) {
-  if (assets && clips.active) return assets;
-  const id = resolveActiveSkinId(selection, routine, skinPacks);
-  if (assets?.activeSkinId !== id) {
-    assets = resolveCharacterAssets(actions, { framesDir: framesDirectory, videosDir: videoDirectory,
-      target: 'sidecar', packs: skinPacks, activeSkinId: id });
-    assets.byId = new Map(assets.actions.map(action => [action.id, action]));
+function resolveAssets(characterId, selection, routine) {
+  const packs = skinPacks.get(characterId);
+  const activeSkinId = resolveActiveSkinId(selection, routine, packs);
+  return resolveCharacterAssets(actions, { characterId, framesDir: framesDirectory, videosDir: videoDirectory,
+    target: 'sidecar', packs, activeSkinId });
+}
+
+let schedulePose = createPoseScheduler();
+function assetsFor(characterId, selection, routine = evaluateRoutine()) {
+  const id = resolveActiveSkinId(selection, routine, skinPacks.get(characterId));
+  if (assets?.characterId !== characterId || assets.activeSkinId !== id) {
+    if (assets?.characterId !== characterId) schedulePose = createPoseScheduler();
+    assets = resolveAssets(characterId, selection, routine);
+    assets.byId = new Map([...assets.actions, ...assets.variants].map(action => [action.id, action]));
+    assets.rotation = workRotation(characterId, assets.byId.values());
     idleState.setActions(assets.actions);
   }
   return assets;
 }
-let schedulePose = createPoseScheduler();
 const hookOneShots = createHookOneShots();
 const oneShotIds = new Set(actions.filter(action => action.oneShot).map(action => action.id));
 const desktopLog = createLogger(join(dirname(desktopRuntimeDir), 'desktop.log'));
@@ -102,13 +114,26 @@ function reconcileDesktop(config) {
   });
 }
 
+function loadClaudeQuotes() {
+  const books = Object.fromEntries(Object.entries(getCharacter('claude').quotePaths).map(([id, file]) => {
+    try { return [id, JSON.parse(readFileSync(file, 'utf8'))]; }
+    catch { return [id, {}]; }
+  }));
+  const { en, ...localized } = books;
+  return mergeLocalizedQuotes(actionIds, en, localized);
+}
+
+const claudeQuotes = loadClaudeQuotes();
 function actionsWithQuotes() {
   const quoteBooks = mergeLocalizedQuotes(actionIds, builtInQuotes, localizedQuotes, readJson(customQuotesPath));
   const { states, ambient } = quoteBooks.en;
-  const { actions, activeSkinId, availableSkins, fallbackFrame } = assetsFor(readUnifiedConfig().skin);
+  const config = readUnifiedConfig();
+  const { characterId, actions, activeSkinId, availableSkins, fallbackFrame } = assets ??
+    resolveAssets('gemini', config.skin, evaluateRoutine());
   return {
     actions: actions.map(action => ({ ...action, quotes: states[action.id] })),
-    activeSkinId, availableSkins, fallbackFrame, ambient, quoteBooks
+    claudeMenu: getCharacter('claude').actionFallback,
+    characterId, activeSkinId, availableSkins, fallbackFrame, ambient, quoteBooks, claudeQuotes
   };
 }
 
@@ -117,6 +142,13 @@ let preferences = {
   petCount: Number.isSafeInteger(saved?.petCount) && saved.petCount >= 0 ? saved.petCount : 0
 };
 const contextSource = createContextSource({ pollMs: 750 });
+const cycleApiValue = createCycleApiValueReader({
+  findBrains: () => {
+    const scoped = findHostAppDataDir();
+    return (scoped ? [scoped] : findAppDataDirs()).map(dir => join(dir, 'brain'));
+  },
+  normalizeModel: modelSlug
+});
 const hostAppDataDir = findHostAppDataDir();
 const conversationBubbles = createConversationBubbles((greetingDateKey, scene) =>
   claimRoutineGreeting('sidecar', greetingDateKey, scene));
@@ -273,7 +305,8 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
   const foreground = pane === undefined ? readActiveConversation(undefined, undefined, now) : pane;
   const hook = readHookState(undefined, undefined, now, foreground);
   const conversation = foreground === undefined ? hook?.conversationId : foreground;
-  if (conversation !== visibleConversation) {
+  const changedConversation = conversation !== visibleConversation;
+  if (changedConversation) {
     manualOneShot = undefined;
     visibleConversation = conversation;
     schedulePose = createPoseScheduler();
@@ -289,7 +322,29 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
   const activityAt = Math.max(lastActivity, lastWorkAt, foreground === undefined ? lastBusy : 0, hook?.updatedAt || 0);
   const presentation = readUnifiedConfig();
   const routine = evaluateRoutine(new Date(now));
-  const activeAssets = assetsFor(presentation.skin, routine);
+  context ??= contextFor(data, hook, now);
+  // Use the same model as Context, independent of the pet and its quota ring.
+  const apiModel = conversation && context?.conversationId === conversation && context.model ||
+    (conversation && hook?.conversationId === conversation && hook.modelSlug) || '';
+  const activeProvider = ['gemini', 'claude'].find(family => matchesPoolFamily(apiModel, family)) ?? null;
+  const apiFamily = presentation.apiProvider === 'auto' ? activeProvider : presentation.apiProvider;
+  const apiValue = conversation && context?.conversationId === conversation && context.apiValue
+    ? presentation.apiProvider === 'auto' ? context.apiValue : context.apiByProvider?.[apiFamily] ?? null
+    : null;
+  const apiCycleId = apiFamily ? apiFamily + ':' + presentation.apiPeriod : null;
+  const selected = characterForConversation(presentation, context, hook, conversation);
+  const characterId = clips.active && !changedConversation && presentation.characterMode === 'auto' && assets
+    ? assets.characterId : selected.id;
+  if (assets && assets.characterId !== characterId) {
+    clips.cancel(now);
+    manualOneShot = undefined;
+    petPokes.reset();
+    sleepTaps.reset();
+    sleepEdges = createSleepEdges();
+    bubbles.notice = undefined;
+  }
+  const selection = presentation[getCharacter(characterId).skinKey];
+  const activeAssets = clips.active && assets ? assets : assetsFor(characterId, selection, routine);
   const { petCount } = preferences;
   const pinned = presentation.pinned ?? 'idle';
   const settings = {
@@ -335,10 +390,6 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     const { id, text, prefix, ambient } = announcement;
     announce(bubbles, { action: id, text, prefix, ambient }, now, language);
   }
-  const autoPose = schedulePose(state, now, {
-    work: followTask && isWorking(state) ? work : null, immediate: !followTask,
-    recovering, covered: Boolean(clips.active)
-  });
   if (manualOneShot?.until <= now || error) manualOneShot = undefined;
   if (error) petPokes.reset();
   const sleepEdge = sleepEdges(state, { routine, hasActiveWork: Boolean(hookWork || globalBusy), availableActionIds,
@@ -363,11 +414,12 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
     candidate = { id: state, key: 'reset:' + reset, complete: () => { finishedReset = reset; } };
   } else if (sleepEdge && !clips.active) {
     candidate = { id: sleepEdge, key: {}, sleepEdge: true };
-  } else if (settings.autoMode && !taskState && state === autoPose) {
-    const key = idleState.clipKey(autoPose);
+  } else if (settings.autoMode && !taskState) {
+    const key = idleState.clipKey(state);
     if (key !== undefined) {
-      candidate = { id: autoPose, routineAmbient: true, key: 'ambient:' + key, ambientVideo: idleState.isVideo(autoPose),
-        complete: at => idleState.finish(autoPose, at, key) };
+      const ambientAction = state;
+      candidate = { id: ambientAction, routineAmbient: true, key: 'ambient:' + key, ambientVideo: idleState.isVideo(ambientAction),
+        complete: at => idleState.finish(ambientAction, at, key) };
     }
   }
   const previousClip = clips.active;
@@ -377,7 +429,10 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
       previousClip?.routineAmbient && (!settings.autoMode || manualOneShot || state === 'reset_hype') ||
       previousClip?.sleepEdge && (work || recovering || hookOneShot?.token || !settings.autoMode || manualOneShot || state === 'reset_hype')
   });
-  if (clip && clip !== previousClip) schedulePose(state, now, { covered: true });
+  const autoPose = schedulePose(state, now, {
+    work: followTask && isWorking(state) ? work : null, immediate: !followTask,
+    recovering, covered: Boolean(clip), rotation: activeAssets.rotation
+  });
   state = clip?.id ?? (candidate && candidate.id === autoPose ? 'idle' : autoPose);
   if (state !== 'sleeping') {
     sleepTaps.reset();
@@ -386,12 +441,24 @@ function snapshot(data, now = Date.now(), announceEvents = true, context) {
   return {
     state, work, pinned, petCount, sleepyTapCount, settings, activeCount,
     action: activeAssets.byId.get(state) ?? activeAssets.byId.get('idle'),
-    activeSkinId: activeAssets.activeSkinId, availableSkins: activeAssets.availableSkins,
+    characterId, activeSkinId: activeAssets.activeSkinId, availableSkins: activeAssets.availableSkins,
+    characterMode: presentation.characterMode, characterEvidence: characterId === selected.id ? selected.reason : undefined,
+    roleDuetMedia: duetMedia, combinedDuets,
+    duetChildConversation: hook?.mainConversation === false, parallelDuet: readParallelDuet(conversation, now),
+    duetInferredConversation: foreground === undefined,
+    duetInferredWork: foreground === undefined && hook?.mainConversation === true && Boolean(hookWork),
+    exhaustedDuetFamilies: exhaustedQuotaFamilies(currentQuota, now),
     fallbackFrame: activeAssets.fallbackFrame, conversationId: conversation, noticeStream,
     notice: bubbles.notice?.expiresAt > now ? bubbles.notice : null,
     language, display: presentation, completion, showContext: presentation.showSidecarContextCard,
     update: updates.available(presentation.checkUpdates),
-    context: context ?? contextFor(data, hook, now),
+    context,
+    apiValue, activeProvider,
+    apiCycleId,
+    apiValueCycle: apiCycleId && cycleApiValue.read(
+      apiCycleId, quotaPool(currentQuota, apiCycleId),
+      now, conversation, context?.etag
+    ),
     oneShotToken: clip?.token,
     ambientVideo: clip?.ambientVideo === true,
     immediateAction: Boolean(clip && poke && clip.key === poke.token),
@@ -470,7 +537,7 @@ function browserAppBundle() {
     try {
       const parts = ['i18n.mjs', 'quotes.mjs', 'sfx.mjs', 'quota.mjs', 'quota-format.mjs',
         '../../scripts/context-display.mjs',
-        '../../desktop/quote-throttle.mjs', '../../scripts/lru-cache.mjs', '../../scripts/loop-boundary.mjs', 'app.js']
+        '../../desktop/quote-throttle.mjs', '../../scripts/role-duet.mjs', '../../scripts/lru-cache.mjs', '../../scripts/loop-boundary.mjs', 'app.js']
         .map(file => strip(readFileSync(new URL('./' + file, import.meta.url), 'utf8')));
       const body = '(() => {\n"use strict";\n' + parts.join('\n') + '\n})();\n';
       return new Response(body, { contentType: mime['.js'], headers: noStore });
@@ -489,7 +556,11 @@ app.api('/actions.json', () => jsonResponse(actionsWithQuotes().actions), 'GET')
 app.api('/api/actions', () => jsonResponse(actionsWithQuotes()), 'GET');
 
 // The SDK routes are exact. Only catalog assets and validated pack media reach this table.
-for (const [route, asset] of assetsFor('default').staticRoutes) {
+const defaultAssets = ['gemini', 'claude'].map(id => resolveAssets(id, 'default', evaluateRoutine()));
+const duetMedia = Object.fromEntries(defaultAssets.map(pack => [pack.characterId, roleDuetMedia(pack)]));
+const { urls: combinedDuets, routes: duetRoutes } = discoverDuetVideos();
+const routes = new Map([...defaultAssets.flatMap(pack => [...pack.staticRoutes]), ...duetRoutes]);
+for (const [route, asset] of routes) {
   app.api(route, () => {
     try {
       const content = readRoutedAsset(route, asset);
@@ -596,9 +667,12 @@ app.api('/api/action', data => {
       save({ petCount: preferences.petCount + 1 });
       announce(bubbles, { action: reaction.id, interactive: true }, now, current.language);
     } else {
-      const text = reaction.reason
-        ? (localizedQuotes[current.language] ?? builtInQuotes).pout[reaction.reason] : reaction.text;
-      announce(bubbles, { action: reaction.id, text, interactive: true }, now, current.language);
+      const book = current.characterId === 'claude'
+        ? claudeQuotes[current.language] ?? claudeQuotes.en : localizedQuotes[current.language] ?? builtInQuotes;
+      const text = reaction.reason ? book.pout?.[reaction.reason]
+        : current.characterId === 'claude' ? undefined : reaction.text;
+      const action = current.characterId === 'claude' && !reaction.reason ? current.work ?? reaction.id : reaction.id;
+      announce(bubbles, { action, text, interactive: true }, now, current.language);
     }
     return { ...snapshot(data, interact(), false), sfxCue: isPetting(reaction.id) ? 'pet' : 'poke' };
   } else if (oneShotIds.has(action)) {

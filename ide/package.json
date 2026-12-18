@@ -1,8 +1,8 @@
 {
   "name": "gemini-chan-ide",
-  "displayName": "Gemini-chan Sidebar for Antigravity IDE",
-  "description": "Native Antigravity IDE Sidebar Bridge for the Gemini-chan 2D companion — runs the unmodified Gemini-chan sidecar over zero-port Node IPC with 37 WebM animations, Model Quotas, Context (CTX), and Desktop Pet controls.",
-  "version": "1.2.7",
+  "displayName": "Gemini-chan & Claude-chan Sidebar for Antigravity IDE",
+  "description": "Native Antigravity IDE Sidebar Bridge for Gemini-chan & Claude-chan — runs the unmodified v2.0 sidecar over zero-port Node IPC with shared duet scenes, 4 color palettes, API-equivalent cost & cache savings, Model Quotas, Context (CTX), and Desktop Pet controls.",
+  "version": "2.0.0",
   "publisher": "orangeorcadraws",
   "license": "MIT",
   "engines": {

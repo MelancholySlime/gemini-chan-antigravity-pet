@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { characterIds, isCharacterId } from './character-selection.mjs';
+import { characterAssetRoot, compileActions, getCharacter, workVariants } from './character-registry.mjs';
 import { evaluateRoutine } from './routine.mjs';
 import { isSkinSelection, skinPacksDir } from './runtime-paths.mjs';
 import { languages } from '../sidecars/gemini_chan/i18n.mjs';
@@ -106,7 +108,9 @@ function scanSkinPackDirectory(directory, packs, log) {
 
       // A pack declares visual overrides only. Playback metadata stays in the built-in catalog.
       const manifest = JSON.parse(readSkinFile(join(directory, 'pack.json'), manifestLimit).toString('utf8'));
-      const { name = id, actions, autoTrigger, calendar, period, priority = 0 } = manifest;
+      const { name = id, actions, autoTrigger, calendar, period, priority = 0, characterId = 'gemini' } = manifest;
+      if (!isCharacterId(characterId)) throw new Error('Invalid skin character');
+      const { media } = getCharacter(characterId);
       const namesByLanguage = name && typeof name === 'object' && !Array.isArray(name) ? name : undefined;
       const fallbackName = namesByLanguage ? namesByLanguage.en ?? id : name;
       if (!validName(fallbackName) || (namesByLanguage &&
@@ -123,7 +127,12 @@ function scanSkinPackDirectory(directory, packs, log) {
               !autoTrigger.festivals.every(festival => matches(festival, /^[a-z0-9_-]+$/)))))) {
         throw new Error('Invalid skin autoTrigger');
       }
+      const overrides = Object.create(null);
       for (const [action, override] of Object.entries(actions)) {
+        if (media && !Object.hasOwn(media, action)) {
+          log('Ignoring unsupported skin override: ' + id + '/' + action);
+          continue;
+        }
         const { video, frames } = override ?? {};
         if (!matches(action, /^[a-z0-9_-]+$/) || (video === undefined && frames === undefined) ||
             (video !== undefined && (!matches(video, skinFilePattern) || !video.endsWith('.webm') || !files.has(video))) ||
@@ -131,21 +140,29 @@ function scanSkinPackDirectory(directory, packs, log) {
               !frames.every(file => matches(file, skinFilePattern) && file.endsWith('.png') && files.has(file))))) {
           throw new Error('Invalid skin override: ' + action);
         }
+        overrides[action] = override;
       }
-      packs.set(id, { id, name: fallbackName, names: namesByLanguage, actions, autoTrigger, calendar, period, priority, files });
+      packs.get(characterId).set(id, {
+        id, characterId, name: fallbackName, names: namesByLanguage,
+        actions: overrides, autoTrigger, calendar, period, priority, files
+      });
     } catch (error) {
       log('Ignoring skin pack ' + id, error);
     }
   }
 }
 
-export function discoverSkinPacks(directory = [bundledSkinPacksDir, skinPacksDir], log = console.warn) {
-  const packs = new Map();
+export function discoverSkinPacksByCharacter(directory = [bundledSkinPacksDir, skinPacksDir], log = console.warn) {
+  const packs = new Map(characterIds.map(id => [id, new Map()]));
   const directories = Array.isArray(directory) ? directory : [directory];
   for (const candidate of directories) {
     if (typeof candidate === 'string' && candidate) scanSkinPackDirectory(candidate, packs, log);
   }
   return packs;
+}
+
+export function discoverSkinPacks(directory, log) {
+  return discoverSkinPacksByCharacter(directory, log).get('gemini');
 }
 
 export function resolveActiveSkinId(selection, routine, packs) {
@@ -172,10 +189,28 @@ export function resolveDefaultFile(directory, file, pattern, kind) {
   return path;
 }
 
-export function resolveCharacterAssets(actions, {
-  framesDir, videosDir = join(dirname(framesDir), 'videos'), target,
+export function resolveCharacterAssets(catalog, {
+  characterId: requestedCharacter, assetRoot = characterAssetRoot, framesDir, videosDir, target,
   packs = new Map(), activeSkinId = 'default', log = () => {}
 }) {
+  const character = getCharacter(requestedCharacter === undefined ? 'gemini' : requestedCharacter);
+  const characterId = character.id;
+  const separateAssets = Boolean(character.assetSubdir);
+  const actions = requestedCharacter === undefined ? catalog : compileActions(catalog, character, log);
+  const assetRoute = '/assets/' + (separateAssets ? character.assetSubdir + '/' : '');
+
+  if (separateAssets) {
+    // Canonicalize the workspace parent, but require the assets tree itself to be real.
+    const root = join(realpathSync(dirname(assetRoot)), basename(assetRoot), character.assetSubdir);
+    framesDir = join(root, character.framesDir);
+    videosDir = join(root, character.videosDir);
+  } else {
+    framesDir ??= join(assetRoot, character.framesDir);
+    videosDir ??= join(dirname(framesDir), character.videosDir);
+  }
+
+  packs = new Map([...packs].filter(([, pack]) =>
+    (Object.hasOwn(pack, 'characterId') ? pack.characterId : 'gemini') === characterId));
   const skin = packs.get(activeSkinId);
   const staticRoutes = new Map();
 
@@ -187,24 +222,33 @@ export function resolveCharacterAssets(actions, {
 
   function builtIn(directory, file, pattern, kind, folder) {
     try {
-      const route = '/assets/' + folder + '/' + file;
+      const route = assetRoute + folder + '/' + file;
+      if (separateAssets) {
+        if (!matches(file, pattern)) throw new Error('Invalid character ' + kind);
+        const path = join(directory, file);
+        const info = lstatSync(path, { bigint: true });
+        if (!info.isFile() || info.size > mediaLimit || realpathSync(path) !== path) {
+          throw new Error('Invalid bundled character asset: ' + file);
+        }
+        return url(path, route);
+      }
       const path = resolveDefaultFile(directory, file, pattern, kind);
       if (path) return url(path, route);
       // Preserve exact built-in routes even when a packaged file is temporarily missing.
       if (target === 'sidecar') staticRoutes.set(route, join(directory, file));
     } catch (error) {
-      if (target === 'desktop') throw error;
-      log(error.message, error);
+      if (!separateAssets && target === 'desktop') throw error;
+      if (error.code !== 'ENOENT') log(error.message, error);
     }
   }
 
   function skinUrl(pack, file) {
-    const id = pack.id + '/' + file;
-    return target === 'desktop' ? 'gemini-skin://' + id : '/packs/skins/' + id;
+    const id = (separateAssets ? characterId + '/' : '') + pack.id + '/' + file;
+    return target === 'desktop' ? 'gemini-skin://' + characterId + '/' + pack.id + '/' + file : '/packs/skins/' + id;
   }
 
   for (const pack of packs.values()) {
-    for (const { id } of actions) {
+    for (const id of new Set(actions.map(action => action.mediaId ?? action.id))) {
       if (!Object.hasOwn(pack.actions, id)) continue;
       const { video, frames = [] } = pack.actions[id];
       if (video) staticRoutes.set(skinUrl(pack, video), pack.files.get(video));
@@ -212,23 +256,27 @@ export function resolveCharacterAssets(actions, {
     }
   }
 
-  const fallbackFrame = target === 'desktop' ? pathToFileURL(join(framesDir, idleFrame)).href
-    : '/assets/states/' + idleFrame;
-  const defaultFrame = builtIn(framesDir, idleFrame, framePattern, 'frame', 'states');
+  const defaultFrame = builtIn(framesDir, idleFrame, framePattern, 'frame', 'states') ??
+    (separateAssets ? builtIn(framesDir, 'idle_02.png', framePattern, 'frame', 'states') : undefined);
+  if (separateAssets && !defaultFrame) log('Missing character idle frames: ' + characterId);
+  const fallbackFrame = separateAssets ? defaultFrame ?? null
+    : target === 'desktop' ? pathToFileURL(join(framesDir, idleFrame)).href : assetRoute + 'states/' + idleFrame;
   const resolved = actions.map(({ video: configuredVideo, ...action }) => {
-    const override = skin && Object.hasOwn(skin.actions, action.id) ? skin.actions[action.id] : undefined;
-    let frames = override?.frames?.map(file => skinUrl(skin, file)) ?? (action.frames ?? [])
-      .map(file => builtIn(framesDir, file, framePattern, 'frame', 'states')).filter(Boolean);
+    const mediaId = action.mediaId ?? action.id;
+    const override = skin && Object.hasOwn(skin.actions, mediaId) ? skin.actions[mediaId] : undefined;
+    const baseFrames = (!override?.frames || separateAssets) ? (action.frames ?? [])
+      .map(file => builtIn(framesDir, file, framePattern, 'frame', 'states')).filter(Boolean) : [];
+    let frames = override?.frames?.map(file => skinUrl(skin, file)) ?? baseFrames;
     if (!frames.length && action.spriteSheet === undefined && defaultFrame) frames = [defaultFrame];
 
-    const defaultVideo = configuredVideo === undefined ? action.id + '.webm' : configuredVideo;
+    const defaultVideo = configuredVideo === undefined ? mediaId + '.webm' : configuredVideo;
     const video = override?.video ? skinUrl(skin, override.video) : override?.frames ? undefined
       : builtIn(videosDir, defaultVideo, videoPattern, 'video', 'videos');
     if (!override && configuredVideo !== undefined && !video) log('Missing character video: ' + defaultVideo);
 
     if (action.spriteSheet === undefined || override?.frames || target !== 'desktop') {
       const { spriteSheet, ...properties } = action;
-      return { ...properties, frames, ...(video && { video }) };
+      return { ...properties, frames, ...(override?.frames && baseFrames.length && { baseFrames }), ...(video && { video }) };
     }
     const { file, frameWidth, frameHeight, frames: count, columns, fps } = action.spriteSheet ?? {};
     if (![frameWidth, frameHeight, count, columns].every(value => Number.isSafeInteger(value) && value > 0) ||
@@ -240,8 +288,23 @@ export function resolveCharacterAssets(actions, {
     if (!sheet) throw new Error('Missing character sprite sheet: ' + file);
     return { ...action, frames, ...(video && { video }), spriteSheet: { ...action.spriteSheet, file: pathToFileURL(sheet).href } };
   });
+  const variants = [];
+  if (requestedCharacter !== undefined) {
+    for (const [id, baseId] of Object.entries(workVariants[characterId])) {
+      const base = resolved.find(action => action.id === baseId);
+      if (!base || (skin && Object.hasOwn(skin.actions, base.mediaId ?? baseId))) continue;
+      const video = builtIn(videosDir, id + '.webm', videoPattern, 'video', 'videos');
+      if (!video) continue;
+      const motion = { video, mediaId: id, frames: base.frames, frameMs: base.frameMs, playbackRate: 1 };
+      variants.push({ id, ...motion });
+      if (characterId === 'claude' && id === 'running_progress') {
+        const manualWrench = resolved.find(action => action.id === 'wrench');
+        if (manualWrench && !skin?.actions.running) Object.assign(manualWrench, motion);
+      }
+    }
+  }
   return {
-    actions: resolved, activeSkinId: skin?.id ?? 'default', fallbackFrame, staticRoutes,
+    characterId, actions: resolved, variants, activeSkinId: skin?.id ?? 'default', fallbackFrame, staticRoutes,
     availableSkins: [{ id: 'default', name: 'Default' }, ...[...packs.values()].map(({ id, name, names }) =>
       ({ id, name, ...(names && { names }) }))]
   };

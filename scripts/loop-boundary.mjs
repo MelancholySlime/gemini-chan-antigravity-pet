@@ -40,6 +40,11 @@ export function createLoopBoundary(switchTo) {
         waiting.target = target;
         return true;
       }
+      // The scheduler and the video can reach the boundary in either order.
+      // If the opening frames have just repeated, keep that boundary instead of waiting another cycle.
+      const { played, duration, currentTime } = element;
+      if (currentTime < 0.4 && Number.isFinite(duration) && played?.length &&
+          played.end(played.length - 1) >= duration - 0.1) return false;
       element.loop = false;
       waiting = { element, target };
       const remaining = (element.duration - element.currentTime) / element.playbackRate;

@@ -247,19 +247,21 @@ function ensureSidecarChild() {
 }
 
 async function forwardToSidecar(method, reqPath, body) {
-  if (reqPath === '/api/desktop-pet/toggle' || reqPath === '/api/presentation' || reqPath === '/api/context/visibility') {
+  if (reqPath === '/api/desktop-pet/toggle' || reqPath === '/api/desktop-pet/toy' ||
+      reqPath === '/api/presentation' || reqPath === '/api/context/visibility') {
     daemonTouchedDesktop = true;
   }
   await ensureSidecarChild();
   if (!sidecarChild || !sidecarChild.connected) {
     throw new Error('Sidecar child unavailable');
   }
+  const timeoutMs = (reqPath === '/api/quota/refresh' || reqPath === '/api/updates/check') ? 65000 : 15000;
   const id = nextSidecarReqId++;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingSidecar.delete(id);
       reject(new Error(`Sidecar request timed out: ${method} ${reqPath}`));
-    }, 15000);
+    }, timeoutMs);
     pendingSidecar.set(id, { resolve, reject, timer });
     sidecarChild.send({
       type: 'sidecar-request',

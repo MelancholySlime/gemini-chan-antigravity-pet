@@ -1,6 +1,13 @@
 export const minDisplayMs = 5000;
 export const bubbleDurationMs = 6200;
 
+// Most bundled clips leave 15% above the hair. Jumping poses need that space.
+const raisedPoses = new Set(['done', 'petting', 'reset_hype', 'brainstorm', 'pet_nuzzle',
+  'sleeping', 'eat_tokens', 'thinking_chin', 'dangling']);
+export function hasBubbleRoom(action, characterId) {
+  return Boolean(action.video) && (characterId === 'claude' || !raisedPoses.has(action.id));
+}
+
 export function bubbleRemaining(expiresAt, now = Date.now()) {
   return expiresAt > now ? Math.max(minDisplayMs, expiresAt - now) : 0;
 }

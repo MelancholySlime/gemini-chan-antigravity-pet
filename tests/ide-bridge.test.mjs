@@ -261,25 +261,40 @@ test('Review #3: Multi-window shared daemon coordinates leases, deduplicates sha
   } catch {}
   assert.equal(daemonAliveAfterWindowAClose, true);
 
-  // Verify HTML assembly, media delivery, and cross-surface quota deduplication via Window B
-  const [stylesRes, appRes, stateRes, webmRes] = await Promise.all([
+  // Verify HTML assembly, v2.0.0 Claude-chan + 6.3 MB duet media delivery, and cross-surface quota deduplication via Window B
+  const [stylesRes, appRes, stateRes, webmRes, claudeWebmRes, duetWebmRes] = await Promise.all([
     windowB.request('GET', '/styles.css'),
     windowB.request('GET', '/app.js'),
     windowB.request('GET', '/api/state'),
-    windowB.request('GET', '/assets/videos/idle.webm')
+    windowB.request('GET', '/assets/videos/idle.webm'),
+    windowB.request('GET', '/assets/characters/claude/videos/idle.webm'),
+    windowB.request('GET', '/assets/duets/highfive.webm')
   ]);
   assert.equal(stylesRes.status, 200);
   assert.equal(appRes.status, 200);
   assert.equal(stateRes.status, 200);
   assert.equal(webmRes.status, 200);
+  assert.equal(claudeWebmRes.status, 200);
+  assert.equal(duetWebmRes.status, 200);
+
+  const duetBytes = Buffer.from(duetWebmRes.bodyBase64, 'base64');
+  const expectedDuetBytes = readFileSync(join(repoRoot, 'assets', 'duets', 'highfive.webm'));
+  assert.equal(duetBytes.subarray(0, 4).toString('hex'), '1a45dfa3');
+  assert.equal(duetBytes.length, expectedDuetBytes.length);
 
   const statePayload = JSON.parse(Buffer.from(stateRes.bodyBase64, 'base64').toString('utf8'));
   assert.equal(statePayload.quota.available, true);
+  assert.equal(statePayload.characterId, 'gemini');
+  assert.equal(statePayload.display.sidebarPalette, 'google');
+  assert.ok(statePayload.combinedDuets?.highfive);
   const geminiGroup = statePayload.quota.groups.find(g => g.name === 'Gemini Models');
   const row5h = geminiGroup.rows.find(r => r.id === 'gemini:5h');
   assert.equal(row5h.fraction, 0.84);
 
   const html = Buffer.from(indexRes.bodyBase64, 'base64').toString('utf8');
+  assert.ok(html.includes('id="api-value-card"'));
+  assert.ok(html.includes('id="role-duet"'));
+  assert.ok(html.includes('id="pref-sidebarPalette"'));
   const styles = Buffer.from(stylesRes.bodyBase64, 'base64').toString('utf8');
   const appSource = Buffer.from(appRes.bodyBase64, 'base64').toString('utf8');
   const preloadSource = readFileSync(join(ideRoot, 'webview', 'preload.js'), 'utf8');

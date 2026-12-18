@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join } from 'node:path';
-import { createPoseScheduler, isWorkRecovering, isWorkPhase, leasedWork } from '../../scripts/pose-scheduler.mjs';
+import { createPoseScheduler, isWorkRecovering, isWorkPhase, leasedWork, workRotation } from '../../scripts/pose-scheduler.mjs';
 import { createContextEngine } from '../../scripts/context-engine.mjs';
 import {
   contextSnapshotPath, customQuotesPath, hookStatePath, isConversationId, quotaRefreshPath, quotaSnapshotPath,
-  readActiveConversation, readContextSnapshot, readConversationAppData, readHookState, readJson, writeJson
+  readActiveConversation, readContextSnapshot, readConversationAppData, readHookState, readJson, readParallelDuet, writeJson
 } from '../../scripts/runtime-paths.mjs';
 import { createHookOneShots, createIdleCycle } from '../../sidecars/gemini_chan/idle.mjs';
-import { boundQuotaTier, freshQuota, quotaPool } from '../../sidecars/gemini_chan/quota.mjs';
+import { boundQuotaTier, exhaustedQuotaFamilies, freshQuota, quotaPool } from '../../sidecars/gemini_chan/quota.mjs';
 import { createQuotePicker } from '../../sidecars/gemini_chan/quotes.mjs';
 import { trackQuotaStep } from '../quota.mjs';
 
@@ -60,21 +60,33 @@ export function createAntigravityAdapter(character, {
   let lastWorkAt = 0;
   let quotaBaseline;
 
-  const pickers = Object.fromEntries(Object.entries(character.quoteBooks ?? { en: character.quotes })
-    .map(([language, quotes]) => [language, createQuotePicker(quotes, random)]));
+  let rotation;
+  let pickers;
+  function setCharacter(pack) {
+    character = pack;
+    pickers = Object.fromEntries(Object.entries(pack.quoteBooks ?? { en: pack.quotes })
+      .map(([language, quotes]) => [language, createQuotePicker(quotes, random)]));
+    schedulePose = createPoseScheduler();
+    setActions(pack.actions, pack.variants);
+  }
+  function setActions(actions, variants = []) {
+    idleState.setActions(actions);
+    rotation = character.characterId ? workRotation(character.characterId, [...actions, ...variants]) : undefined;
+  }
+  setCharacter(character);
   return {
     followLabel: 'Auto · Follow Antigravity',
     idleAction: 'idle',
-    setActions: idleState.setActions,
+    setActions, setCharacter,
     petAction: 'petting',
     pickQuote: (id, ambient, language) => (pickers[language] ?? pickers.en)(id, ambient),
     interact() { activityAt = clock(); },
     finishOneShot: token => hookOneShots.finish(token),
-    coverPose() { schedulePose = createPoseScheduler(); },
+    coverPose() { schedulePose('idle', clock(), { covered: true }); },
     refreshQuotas() {
       writeJson(refreshFile, { id: randomUUID(), requestedAt: clock() });
     },
-    snapshot(ambientChatter, quotaSelection = 'gemini:5h', showContext = true, covered = false) {
+    snapshot(ambientChatter, quotaSelection = 'gemini:5h', showContext = true, covered = false, resolvePack) {
       const now = clock();
       const foreground = readActiveConversation(activeConversationFile, undefined, now);
       const hook = readHookState(stateFile, activeConversationFile, now, foreground);
@@ -84,6 +96,9 @@ export function createAntigravityAdapter(character, {
         lastWorkAt = 0;
         schedulePose = createPoseScheduler();
       }
+      const context = showContext || resolvePack ? contextFor(hook, now) : null;
+      const pack = resolvePack?.(context, hook, conversationId);
+      if (pack && pack !== character) setCharacter(pack);
       const hookWork = leasedWork(hook, now);
       const hookOneShot = hookOneShots.resolve(hook, now);
       const status = readJson(quotaFile);
@@ -110,7 +125,7 @@ export function createAntigravityAdapter(character, {
       if (work) lastWorkAt = now;
       return {
         state, work, hasActiveWork: Boolean(hookWork || work), conversationId,
-        pose: schedulePose(state, now, { work, recovering, covered }),
+        pose: schedulePose(state, now, { work, recovering, covered, rotation }),
         hookOneShotToken: state === hookOneShot?.state ? hookOneShot.token : undefined,
         errorUntil: hook?.errorUntil, resetUntil: recent?.resetUntil, event: hook?.event, eventId: hook?.eventId, activityAt: lastActivity,
         turnId: hookWork ? hook.turnId : undefined,
@@ -118,8 +133,13 @@ export function createAntigravityAdapter(character, {
         bubbleEvents: hook?.bubbleEvents,
         activityHookAt: hookWork || ['done', 'proud', 'spin', 'error'].includes(hook?.state)
           ? hook.updatedAt : undefined,
-        context: showContext ? contextFor(hook, now) : null,
+        context: showContext ? context : null,
         quota, primaryPool, quotaLow, quotaTier, recovering,
+        duetChildConversation: hook?.mainConversation === false,
+        parallelDuet: readParallelDuet(conversationId, now, stateFile),
+        duetInferredConversation: foreground === undefined,
+        duetInferredWork: foreground === undefined && hook?.mainConversation === true && Boolean(hookWork),
+        exhaustedDuetFamilies: exhaustedQuotaFamilies(quota, now),
         quotaAlert: quotaLow ? step.alert : undefined
       };
     }

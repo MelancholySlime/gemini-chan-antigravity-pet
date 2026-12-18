@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "gemini-chan",
   "displayName": "Gemini-chan",
-  "version": "1.2.7",
-  "description": "An interactive 2D anime Gemini-chan companion for Antigravity — native sidebar and floating desktop pet with 37 WebM animations, live Model Quota & Context (CTX) dual rings (including rings-only mode), English / 简体中文 / 繁體中文 / 日本語 support, gentle wind-chime SFX, and playful toys.",
+  "version": "2.0.0",
+  "description": "Gemini-chan and Claude-chan for Antigravity. Switch companions with your model, track context and quotas, and see estimated API costs and cache savings in the sidebar. Optional floating desktop pet and rings. English / 简体中文 / 繁體中文 / 日本語.",
   "logo": "assets/logo.png",
   "author": {
     "name": "OrangeOrcaDraws",
@@ -12,7 +12,7 @@
   "repository": "https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet",
   "suggestedPrompts": [
     "How do I open the Gemini-chan sidebar and floating desktop pet?",
-    "How do I switch Gemini-chan to rings-only mode or change the language?",
-    "How do I bind the desktop Quota ring and view live Context (CTX) usage?"
+    "How do I switch between Gemini-chan and Claude-chan or follow the current model?",
+    "How do I change the API estimate period and bind the desktop Quota ring independently?"
   ]
 }

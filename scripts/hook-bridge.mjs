@@ -11,6 +11,8 @@ import {
 import { launchDesktopDetached, liveDesktopInstance, recordedDesktopHost } from './desktop-pet.mjs';
 import { hookWorkPhase, toolWorkPhase, workPoseMs } from './pose-scheduler.mjs';
 
+import { normalizeCharacterModel } from './character-selection.mjs';
+
 const errorMs = 3200;
 const doneMs = 6000;
 
@@ -41,7 +43,16 @@ function nextState(payload, previous, now) {
     : (event !== 'PreToolUse' && previousWork) || 'thinking';
   const stopReason = String(payload.terminationReason || '').toUpperCase()
     .replace(/^EXECUTOR_TERMINATION_REASON_/, '');
+  const rootId = payload.rootConversationId ?? payload.root_conversation_id;
+  const parentId = payload.parentConversationId ?? payload.parent_conversation_id;
+  const isChild = Boolean(parentId || payload.isSubagent === true || (rootId && rootId !== conversationId));
+  const mainConversation = isChild ? false : isConversationId(rootId) && rootId === conversationId ? true : old?.mainConversation;
+  const modelEvent = event === 'SessionStart' || event === 'PreInvocation';
+  const modelSlug = mainConversation === false ? undefined : modelEvent
+    ? normalizeCharacterModel(payload.modelName) : (old?.appDataDir ?? null) === appDataDir ? old?.modelSlug : undefined;
   const state = {
+    ...(conversationId && modelSlug && { modelSlug }),
+    ...(conversationId && mainConversation !== undefined && { mainConversation }),
     conversationId, ...(appDataDir && { appDataDir }), contextActivity, event, state: 'idle', tool: null, updatedAt: now, eventId,
     turnId: old?.turnId ?? null,
     turnStartedAt: old?.turnStartedAt ?? null,

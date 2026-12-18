@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node
 import { languages, normalizeLanguage } from '../sidecars/gemini_chan/i18n.mjs';
 import { isQuotaSelection } from '../sidecars/gemini_chan/quota.mjs';
 import { isWeeklyQuotaSegmentMode, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegmentMode, normalizeWeeklyQuotaSegments } from '../sidecars/gemini_chan/quota-format.mjs';
+import { isCharacterId, isCharacterMode, resolveCharacter } from './character-selection.mjs';
 import { leasedWork } from './pose-scheduler.mjs';
 import { desktopAnchorPoint } from '../desktop/layout.mjs';
 
@@ -64,6 +65,26 @@ export function countRunningHookSessions(stored, now = Date.now()) {
     state.updatedAt <= now && leasedWork(state, now)).length;
 }
 
+// Both members must be active root conversations, with a known model and a real turn lease.
+export function readParallelDuet(conversationId, now = Date.now(), path = hookStatePath) {
+  const families = { gemini: [], claude: [] };
+  for (const [id, state] of activeSessions(readJson(path), now)) {
+    if (!id || state.conversationId !== id || state.mainConversation !== true || state.updatedAt > now ||
+        typeof state.turnId !== 'string' || !state.turnId || !leasedWork(state, now)) continue;
+    const { id: family, reason } = resolveCharacter({}, { status: 'value', slug: state.modelSlug, source: 'hook' });
+    if (reason === 'hook') families[family].push([id, state.turnId, state.appDataDir]);
+  }
+  const pairs = [];
+  for (const [geminiId, geminiTurn, geminiHost] of families.gemini) {
+    for (const [claudeId, claudeTurn, claudeHost] of families.claude) {
+      if (geminiHost && claudeHost && geminiHost !== claudeHost) continue;
+      pairs.push([JSON.stringify([geminiId, geminiTurn, claudeId, claudeTurn]),
+        conversationId === geminiId || conversationId === claudeId]);
+    }
+  }
+  return pairs.length ? JSON.stringify(pairs.sort(([a], [b]) => a.localeCompare(b))) : undefined;
+}
+
 export function readHookState(path = hookStatePath, activePath, now = Date.now(), requestedId) {
   const stored = readJson(path);
   const id = requestedId === undefined ? readActiveConversation(activePath, undefined, now) : requestedId;
@@ -117,8 +138,8 @@ export const weeklyQuotaDefaults = {
 };
 const booleanDefaults = {
   showPet: true, showQuotaRing: true, showContextRing: true,
-  sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: true, showDockIcon: false,
-  showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, checkUpdates: true, autoMode: true,
+  sfxEnabled: false, showBubble: true, quietBubbles: true, alwaysOnTop: process.platform !== 'darwin', showDockIcon: false,
+  showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: true, showAllModelQuotas: false, checkUpdates: true, autoMode: true,
   ignoreReducedMotion: false, autoStartDesktop: false
 };
 const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gemini_chan/actions.json', import.meta.url), 'utf8'))
@@ -126,11 +147,17 @@ const pinnableActions = new Set(JSON.parse(readFileSync(new URL('../sidecars/gem
 const validators = {
   ...Object.fromEntries(Object.keys(booleanDefaults).map(key => [key, value => typeof value === 'boolean'])),
   ...Object.fromEntries(positionKeys.map(key => [key, value => value === null || isPoint(value)])),
+  apiProvider: value => ['auto', 'gemini', 'claude'].includes(value),
+  apiPeriod: value => value === 'weekly' || value === '5h',
+  sidebarPalette: value => ['google', 'native', 'aurora', 'sakura'].includes(value),
   language: value => Object.hasOwn(languages, value),
   side: isDesktopSide,
   scale: value => desktopScales.includes(value),
   quotaSelection: isQuotaSelection,
   skin: isSkinSelection,
+  claudeSkin: isSkinSelection,
+  characterMode: isCharacterMode,
+  defaultCharacter: isCharacterId,
   pinned: value => value === null || pinnableActions.has(value),
   contextRingMode: value => value === 'percent' || value === 'tokens',
   quotaRingDisplay: isRingDisplay,
@@ -231,9 +258,15 @@ function normalizeConfig(data) {
     lastActiveDesktopMask: mask || (Number.isInteger(savedMask) && savedMask > 0 && savedMask <= allDesktopItems
       ? savedMask : allDesktopItems),
     language: normalizeLanguage(data?.language),
+    apiProvider: validators.apiProvider(data?.apiProvider) ? data.apiProvider : 'auto',
+    apiPeriod: validators.apiPeriod(data?.apiPeriod) ? data.apiPeriod : 'weekly',
+    sidebarPalette: validators.sidebarPalette(data?.sidebarPalette) ? data.sidebarPalette : 'google',
     side: isDesktopSide(data?.side) ? data.side : 'left',
     scale: validators.scale(data?.scale) ? data.scale : 1,
     skin: isSkinSelection(data?.skin) ? data.skin : 'auto',
+    claudeSkin: isSkinSelection(data?.claudeSkin) ? data.claudeSkin : 'auto',
+    characterMode: isCharacterMode(data?.characterMode) ? data.characterMode : 'auto',
+    defaultCharacter: isCharacterId(data?.defaultCharacter) ? data.defaultCharacter : 'gemini',
     quotaSelection: isQuotaSelection(data?.quotaSelection) ? data.quotaSelection : 'gemini:5h',
     contextRingMode: validators.contextRingMode(data?.contextRingMode) ? data.contextRingMode : 'percent',
     edgeInset: validators.edgeInset(data?.edgeInset) ? data.edgeInset : 0,

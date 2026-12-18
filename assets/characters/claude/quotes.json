@@ -1,0 +1,103 @@
+{
+  "states": {
+    "idle": [
+      "I saved you a spot."
+    ],
+    "thinking": [
+      "Let me think this through."
+    ],
+    "coding": [
+      "One line at a time."
+    ],
+    "reading": [
+      "I want to read that part again."
+    ],
+    "running": [
+      "In progress. Give it a moment."
+    ],
+    "searching": [
+      "Let me check the files."
+    ],
+    "done": [
+      "Here you go."
+    ],
+    "error": [
+      "Something went wrong. I’ll check where."
+    ],
+    "petting": [
+      "My ribbon still looks all right, doesn’t it?"
+    ],
+    "sleeping": [
+      "Just resting my eyes for a minute…"
+    ],
+    "coffee": [
+      "One sip, then back to work."
+    ],
+    "proud": [
+      "I’m quite pleased with this one."
+    ],
+    "low_quota": [
+      "We’re nearly out. Let’s use the rest carefully."
+    ],
+    "wave": [
+      "Oh, it’s you! Hello."
+    ],
+    "quota_half": [
+      "We’ve used about half our quota."
+    ],
+    "reset_hype": [
+      "Our quota has refreshed."
+    ],
+    "waiting": [
+      "I’ll be here when you’re ready."
+    ],
+    "wrench": [
+      "In progress. Give it a moment."
+    ],
+    "holo_desk": [
+      "One line at a time."
+    ],
+    "holo_panels": [
+      "Let me check the files."
+    ],
+    "notes": [
+      "Let me think this through."
+    ],
+    "brainstorm": [
+      "Let me think this through."
+    ],
+    "spin": [
+      "I’m quite pleased with this one."
+    ],
+    "sweat": [
+      "In progress. Give it a moment."
+    ],
+    "head_tilt_wait": [
+      "I’ll be here when you’re ready."
+    ],
+    "bedtime_blanket": [
+      "Just resting my eyes for a minute…"
+    ],
+    "pet_nuzzle": [
+      "My ribbon still looks all right, doesn’t it?"
+    ],
+    "edge_peek": [
+      "Oh, it’s you! Hello."
+    ]
+  },
+  "ambient": [
+    "I saved you a spot."
+  ],
+  "pout": {
+    "work": "What number was I on again?",
+    "idle": "Now I’ll have to fix my ribbon."
+  },
+  "greetings": {
+    "morning": [
+      "Good morning. Shall we start with a blank page?"
+    ],
+    "late_night": [
+      "I’ll keep you company a little longer."
+    ]
+  }
+}

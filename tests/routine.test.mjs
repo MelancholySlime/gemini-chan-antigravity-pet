@@ -224,7 +224,7 @@ test('pajamas auto-apply at 22:00 with partial override, manual selection and fe
     assert.deepEqual(night.availableSkins.find(skin => skin.id === 'pajamas'),
       { id: 'pajamas', name: names.en, names });
     const video = id => night.actions.find(action => action.id === id).video;
-    const skinBase = get === desktop.assetsFor ? 'gemini-skin://pajamas/' : '/packs/skins/pajamas/';
+    const skinBase = get === desktop.assetsFor ? 'gemini-skin://gemini/pajamas/' : '/packs/skins/pajamas/';
     assert.equal(video('idle'), skinBase + 'idle.webm');
     assert.equal(video('sleeping'), skinBase + 'sleeping.webm');
     assert.match(video('petting'), /\/assets\/videos\/petting\.webm$/);

@@ -13,7 +13,8 @@ import { createLoopBoundary } from '../scripts/loop-boundary.mjs';
 import { resolveCharacterAssets } from '../scripts/asset-resolver.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../scripts/context-display.mjs';
 import { createPoseScheduler, leasedWork, minPoseDwellMs, workLeaseMs, workPoseMs, workToIdleHoldMs } from '../scripts/pose-scheduler.mjs';
-import { createCompactionTracker, createContextEngine, findAppDataDirs } from '../scripts/context-engine.mjs';
+import { createCycleApiValueReader, matchesPoolFamily, poolCycleWindow } from '../scripts/api-value.mjs';
+import { createCompactionTracker, createContextEngine, findAppDataDirs, modelSlug } from '../scripts/context-engine.mjs';
 import { createContextReader, parseContext } from '../sidecars/gemini_chan/context.mjs';
 import { createConversationBubbles, createEventBubbles, createSleepTaps, createToyPlay, createPetPokes, toyCooldownMs } from '../sidecars/gemini_chan/interactions.mjs';
 import { clipTimeoutMs, createClipPlayback, createHookOneShots, createIdleCycle, oneShotMs } from '../sidecars/gemini_chan/idle.mjs';
@@ -21,12 +22,12 @@ import { resolveVideo } from '../sidecars/gemini_chan/video-assets.mjs';
 import { clearDesktopRecord, createDesktopController, currentDesktopHost, electronArgs, electronExecutable, launchDesktopDetached, liveDesktopInstance, watchDesktopParent } from '../scripts/desktop-pet.mjs';
 import { discoverT3CodeConfigDirs, installPlugin, parseInstallArgs, registerPluginInConfig } from '../scripts/install.mjs';
 import { parseDesktopCliArgs, runDesktopCli } from '../scripts/start-desktop.mjs';
-import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readPresentation, readUnifiedConfig,
+import { desktopMask, desktopPositionKeys, desktopScales, displayKeys, readActiveConversation, readHookState, readJson, readParallelDuet, readPresentation, readUnifiedConfig,
   reportVisibleConversation, resetDesktopPositions, resolveRuntimeDirectory, setPresentation, setUnifiedConfig, toggleDesktopMask, watchUnifiedConfig, weeklyQuotaDefaults, withFileLock, writeJson } from '../scripts/runtime-paths.mjs';
 import { actionLabel, contextTooltip, languages, normalizeLanguage, t as translate } from '../sidecars/gemini_chan/i18n.mjs';
 import { completionCue, createSoundPlayer, soundForAction } from '../sidecars/gemini_chan/sfx.mjs';
 import { createQuotePicker, mergeLocalizedQuotes, mergeQuotes } from '../sidecars/gemini_chan/quotes.mjs';
-import { boundQuotaTier, emptyQuota, lowQuotaThreshold, parseQuota, quotaPool, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
+import { boundQuotaTier, emptyQuota, exhaustedQuotaFamilies, freshQuota, lowQuotaThreshold, parseQuota, quotaPool, quotaSignals, quotaSnapshotMaxAgeMs } from '../sidecars/gemini_chan/quota.mjs';
 import { fetchAgyQuota, resolveAgyExecutable } from '../sidecars/gemini_chan/quota-client.mjs';
 import { formatCountdown, formatPercent, normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter, weeklyQuotaMeter } from '../sidecars/gemini_chan/quota-format.mjs';
 import { characterPack, createAntigravityAdapter } from '../desktop/adapters/antigravity.mjs';
@@ -44,7 +45,7 @@ import { createOverlayInput, popupOverlayMenu } from '../desktop/overlay-input.m
 import { createTaskbarHost } from '../desktop/taskbar-host.mjs';
 import { createLogger } from '../desktop/logger.mjs';
 import { formatQuotaAlert, formatQuotaReport, trackQuotaStep } from '../desktop/quota.mjs';
-import { bubbleRemaining, createQuoteThrottle, minDisplayMs } from '../desktop/quote-throttle.mjs';
+import { hasBubbleRoom, bubbleRemaining, createQuoteThrottle, minDisplayMs } from '../desktop/quote-throttle.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const read = file => JSON.parse(readFileSync(join(root, file), 'utf8'));
@@ -54,12 +55,8 @@ test('plugin metadata and sidecar entry point match the native schemas', () => {
   assert.equal(plugin.$schema, 'https://antigravity.google/schemas/v1/plugin.json');
   assert.equal(plugin.name, 'gemini-chan');
   assert.equal(plugin.displayName, 'Gemini-chan');
-  assert.equal(plugin.version, '1.2.7');
+  assert.equal(plugin.version, '2.0.0');
   assert.match(plugin.description, /English \/ 简体中文 \/ 繁體中文 \/ 日本語/);
-  assert.equal(read('package.json').version, plugin.version);
-  assert.equal(read('desktop/package.json').version, plugin.version);
-  assert.equal(read('desktop/package-lock.json').version, plugin.version);
-  assert.equal(read('desktop/package-lock.json').packages[''].version, plugin.version);
   assert.equal(read('package.json').version, plugin.version);
   assert.equal(read('desktop/package.json').version, plugin.version);
   const desktopLock = read('desktop/package-lock.json');
@@ -113,11 +110,11 @@ test('all five desktop sizes appear in the drawer and size the window and its zo
   });
 });
 
-function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, beforeImport = '', allowAutoStart = false } = {}) {
+function runSidecarTest(t, script, { scopedHost = false, controlledClock = false, simulateWindows = false, beforeImport = '', allowAutoStart = false, copyPlugin = false } = {}) {
   const runtime = mkdtempSync(join(tmpdir(), 'gemini-side-'));
   t.after(() => rmSync(runtime, { recursive: true }));
   let pluginDir = root;
-  if (process.platform === 'win32' || simulateWindows) {
+  if (process.platform === 'win32' || simulateWindows || copyPlugin) {
     // Startup can rewrite hooks.json on Windows. Run it against a fixture.
     pluginDir = join(runtime, 'plugin');
     mkdirSync(pluginDir);
@@ -458,7 +455,8 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   };
   const catalog = [
     { id: 'coding', label: 'Coding', group: 'work', frames: [], video: '/assets/videos/coding.webm', playbackRate: 1.18 },
-    { id: 'sleeping', label: 'Napping', group: 'reaction', frames: [] }
+    { id: 'sleeping', label: 'Napping', group: 'reaction', frames: [] },
+    { id: 'holo_desk', label: 'Holographic Desk', group: 'work', frames: [] }
   ];
   const requests = [];
   const reports = [];
@@ -508,7 +506,7 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
       if (snapshot.desktopPet.active && !snapshot.display.showPet) snapshot.display.showPet = true;
       else snapshot.desktopPet.active = !snapshot.desktopPet.active;
     }
-    if (path === '/api/actions') return Response.json({ actions: catalog, quoteBooks: { en: {} } });
+    if (path === '/api/actions') return Response.json({ actions: catalog, claudeMenu: { holo_desk: 'coding' }, quoteBooks: { en: {} } });
     if (path.startsWith('/assets/videos/')) return new Response('video');
     if (path === '/assets/states/idle_01.png') return new Response(null, { status: 404 });
     if (path === '/api/action') {
@@ -522,7 +520,8 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8')
     .replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
-    createLruCache, createLoopBoundary,
+    hasBubbleRoom,
+    createLruCache, createLoopBoundary, bindRoleDuet: () => ({ update() {}, stop() {} }),
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createSoundPlayer,
     createQuotePicker: () => () => 'Picked ' + ++quotePicks,
     contextReadouts, contextTokenCount, renderContextBreakdown, bubbleRemaining, normalizeWeeklyQuotaDays,
@@ -666,6 +665,17 @@ test('sidecar status selects actions in both modes and restores Auto with its ow
   assert.equal(get('resume-auto').hidden, true);
   assert.equal(requests.filter(path => path === '/assets/videos/coding.webm').length, 1);
   assert.ok(videos.length > 1 && videos.every(video => video.playbackRate === 1.18 && video.loop));
+  snapshot.characterId = 'claude';
+  tick();
+  await flush();
+  assert.equal(get('action-character').textContent, 'Claude-chan');
+  assert.equal(get('work').children[1].hidden, true);
+  assert.equal(get('work').children[0].hidden, false);
+  snapshot.characterId = 'gemini';
+  tick();
+  await flush();
+  assert.equal(get('work').children[1].hidden, false);
+  assert.equal(get('action-character').textContent, 'Gemini-chan');
   snapshot.notice = { id: 1, text: 'Hello', expiresAt: Date.now() + 10_000 };
   tick();
   await flush();
@@ -1683,12 +1693,12 @@ test('installer copies plugin and desktop sources without Electron dependencies'
   assert.ok(existsSync(join(installed, 'scripts/context-engine.mjs')));
   assert.ok(existsSync(join(installed, 'scripts/context-display.mjs')));
   assert.deepEqual(readFileSync(join(installed, 'README.vi.md')), readFileSync(join(root, 'README.vi.md')));
-  for (const file of ['gemini-chan-preview.gif', 'states-showcase.png']) {
+  for (const file of ['x-demo-54s.webp', 'states-showcase.png']) {
     const relative = join('docs', 'images', file);
     assert.deepEqual(readFileSync(join(installed, relative)), readFileSync(join(root, relative)));
   }
   assert.equal(existsSync(join(installed, 'desktop/node_modules')), false);
-  assert.equal(readdirSync(join(installed, 'assets/videos')).length, 37);
+  assert.deepEqual(readdirSync(join(installed, 'assets/videos')), readdirSync(join(root, 'assets/videos')));
   const registration = readJson(join(runtime, 'desktop-launcher.json'));
   assert.equal(registration.desktopDir, join(root, 'desktop'));
   assert.ok(Number.isSafeInteger(registration.updatedAt));
@@ -2512,6 +2522,126 @@ const planner = (input, options = {}) => JSON.stringify({
   type: 'PLANNER_RESPONSE', input_tokens: input, ...options
 });
 
+test('API value prices each recorded model, keeps all token counts and leaves unknowns partial', () => {
+  const context = parseContext([
+    planner(1000, { model: 'gemini-4-neon-medium', cache_read_tokens: 4000, output_tokens: 100, thinking_tokens: 50 }),
+    JSON.stringify({ type: 'CHECKPOINT', input_tokens: 999999, output_tokens: 88888 }),
+    planner(2000, { model: 'Claude Sonnet 5.5 (Low)', cache_read_tokens: 500, cache_write_tokens: 300, output_tokens: 200 }),
+    planner(3000, { model: 'gemini-4-hydrogen-tiered-high', output_tokens: 100 }),
+    planner(1000, { model: 'gemini-4-neon-unrecognized', output_tokens: 100 }),
+    planner(400, { output_tokens: 100 })
+  ].join('\n'));
+  const value = context.apiValue;
+  assert.equal(value.unpricedCalls, 2);
+  assert.equal(value.uncachedTokens, 7400);
+  assert.equal(value.readTokens, 4500);
+  assert.equal(value.writeTokens, 300);
+  assert.equal(value.outputTokens, 600);
+  assert.equal(value.totalTokens, 12800);
+  assert.equal(value.hitRate, 4500 / 12200);
+  assert.equal(value.costUsd, 0.01715);
+  assert.equal(value.cacheReadUsd, 0.00065);
+  assert.equal(value.fullInputUsd, 0.0295);
+  assert.equal(value.savingsUsd, 0.01235);
+});
+
+test('API value distinguishes absent usage from recorded usage with no matched rate', () => {
+  assert.equal(parseContext(JSON.stringify({ type: 'USER_INPUT', content: 'Hello' })).apiValue, null);
+  const value = parseContext(planner(1000, { output_tokens: 300 })).apiValue;
+  assert.equal(value.totalTokens, 1300);
+  assert.equal(value.costUsd, null);
+  assert.equal(value.savingsUsd, null);
+});
+
+test('Cycle merges compacted usage once and refreshes when either transcript changes', t => {
+  const { runtime } = bridge(t);
+  const logs = join(runtime, 'chat', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const now = Date.now();
+  const row = i => planner(1000, { model: 'gemini-4-neon', step_index: i, cache_read_tokens: 2000,
+    created_at: new Date(now - 10000 + i).toISOString() });
+  const full = join(logs, 'transcript_full.jsonl');
+  const compact = join(logs, 'transcript.jsonl');
+  writeFileSync(full, [row(1), row(2)].join('\n'));
+  writeFileSync(compact, [row(2), row(3)].join('\n'));
+  const reader = createCycleApiValueReader({ findBrains: () => [runtime], normalizeModel: modelSlug });
+  const pool = { resetTime: new Date(now + 100000).toISOString() };
+  const read = etag => reader.read('gemini:weekly', pool, now, 'chat', etag);
+  assert.equal(read('a').readTokens, 6000);
+  assert.equal(read('a').conversations, 1);
+  writeFileSync(full, [row(0), row(1), row(2)].join('\n'));
+  assert.equal(read('b').totalTokens, 12000);
+  writeFileSync(compact, [row(2), row(3), row(4)].join('\n'));
+  assert.equal(read('c').savingsUsd, 0.0285);
+  assert.equal(read('c').costUsd, 0.0165);
+});
+
+test('API value recognizes a standalone tiered suffix', () => {
+  assert.equal(parseContext(planner(1000, { model: 'gemini-4-neon-tiered' })).apiValue.costUsd, 0.003);
+});
+
+test('Cycle API value scopes calls by pool reset window, model family, and active chat updates', t => {
+  const root = mkdtempSync(join(tmpdir(), 'gemini-chan-cycle-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const now = Date.now();
+  const hour = 3_600_000;
+  const gemini5hReset = new Date(now + 2 * hour).toISOString();
+  const claude5hReset = new Date(now + 2 * hour).toISOString();
+  const geminiWeeklyReset = new Date(now + 3 * 86_400_000).toISOString();
+  const claudeWeeklyReset = new Date(now + 7 * 86_400_000 - 10 * 60_000).toISOString();
+
+  assert.equal(poolCycleWindow('gemini:5h', null, now), null);
+  assert.equal(poolCycleWindow('gemini:5h', { resetTime: new Date(now - 1000).toISOString() }, now), null);
+  assert.equal(poolCycleWindow('unknown:5h', { resetTime: gemini5hReset }, now), null);
+  assert.equal(matchesPoolFamily('gemini-4-neon', 'gemini'), true);
+  assert.equal(matchesPoolFamily('claude-opus-5-5', 'gemini'), false);
+  assert.equal(matchesPoolFamily('claude-opus-5-5', 'claude'), true);
+  assert.equal(matchesPoolFamily('gpt-oss-120b', 'claude'), true);
+
+  const writeChat = (id, fileName, rows) => {
+    const file = join(root, id, '.system_generated', 'logs', fileName);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, rows.join('\n') + '\n');
+    return file;
+  };
+  const chatA = writeChat('chat-a', 'transcript.jsonl', [
+    planner(1000, { model: 'gemini-4-neon-medium', cache_read_tokens: 2000, output_tokens: 100, created_at: new Date(now - hour).toISOString() }),
+    planner(1000, { model: 'gemini-4-neon-medium', output_tokens: 100, created_at: new Date(now - 6 * hour).toISOString() }),
+    planner(1000, { model: 'claude-sonnet-5-5-low', output_tokens: 100, created_at: new Date(now - hour).toISOString() })
+  ]);
+  writeChat('chat-b', 'transcript_full.jsonl', [
+    planner(1000, { model: 'gemini-4-neon-medium', output_tokens: 100, created_at: new Date(now - 30 * 60_000).toISOString() }),
+    planner(9999, { model: 'gemini-4-neon-medium', output_tokens: 999 })
+  ]);
+
+  const reader = createCycleApiValueReader({ findBrains: () => [root], normalizeModel: modelSlug, scanMs: 60_000 });
+  const g5h = reader.read('gemini:5h', { name: 'Gemini · 5h', resetTime: gemini5hReset }, now);
+  assert.equal(g5h.conversations, 2);
+  assert.equal(g5h.totalTokens, 4200);
+  assert.equal(Number(g5h.costUsd.toFixed(6)), 0.0093);
+
+  const gWeek = reader.read('gemini:weekly', { name: 'Gemini · Weekly', resetTime: geminiWeeklyReset }, now);
+  assert.equal(gWeek.totalTokens, 5300);
+  assert.equal(Number(gWeek.costUsd.toFixed(6)), 0.0138);
+
+  const c5h = reader.read('claude:5h', { name: 'Claude / GPT · 5h', resetTime: claude5hReset }, now);
+  assert.equal(c5h.conversations, 1);
+  assert.equal(c5h.totalTokens, 1100);
+  assert.equal(Number(c5h.costUsd.toFixed(6)), 0.003);
+
+  const cWeek = reader.read('claude:weekly', { name: 'Claude / GPT · Weekly', resetTime: claudeWeeklyReset }, now);
+  assert.equal(cWeek.conversations, 0);
+  assert.equal(cWeek.costUsd, 0);
+  assert.equal(cWeek.totalTokens, 0);
+
+  // Active conversation change refreshes immediately without waiting for scanMs.
+  writeFileSync(chatA, readFileSync(chatA, 'utf8') +
+    planner(1000, { model: 'gemini-4-neon-medium', output_tokens: 100, created_at: new Date(now - 60_000).toISOString() }) + '\n');
+  const updated = reader.read('gemini:5h', { name: 'Gemini · 5h', resetTime: gemini5hReset }, now + 1000, 'chat-a', 'etag-2');
+  assert.equal(updated.totalTokens, 5300);
+  assert.equal(Number(updated.costUsd.toFixed(6)), 0.0138);
+});
+
 test('Context uses the latest model turn, ignores torn lines and formats all three warning levels', () => {
   const compacted = parseContext([
     planner(350_000, { model: 'gemini-4-neon-medium' }),
@@ -2677,6 +2807,10 @@ test('Context reads SQLite model and actual window, then falls back through a tr
   assert.equal(fromState.model, 'gemini-4-hydrogen-high');
   assert.equal(fromState.modelLabel, 'Gemini 4 Hydrogen');
   assert.equal(fromState.contextLimit, 256_000);
+  writeFileSync(join(logs, 'transcript.jsonl'), planner(25000, { model: 'claude-sonnet-4-6' }));
+  assert.equal(engine.read(target).model, 'claude-sonnet-4-6');
+  assert.equal(engine.read(target).apiValue.costUsd, 0.075);
+  writeFileSync(join(logs, 'transcript.jsonl'), planner(25000));
   if (!Database) return;
 
   function varint(value) {
@@ -2803,6 +2937,55 @@ test('sidebar publishes an atomic Context summary and desktop uses it only while
   `, { scopedHost: true, controlledClock: true });
 });
 
+test('sidebar returns recorded API value only for the visible conversation and updates from new steps', t => {
+  runSidecarTest(t, `
+    const { mkdirSync, writeFileSync, appendFileSync } = await import('node:fs');
+    const { dirname, join } = await import('node:path');
+    const id = 'cost-chat';
+    const transcript = join(process.env.GEMINI_CHAN_DATA_DIR, 'host', 'brain', id, '.system_generated', 'logs', 'transcript_full.jsonl');
+    mkdirSync(dirname(transcript), { recursive: true });
+    const planner = (model, step_index) => JSON.stringify({
+      type: 'PLANNER_RESPONSE', model, step_index, input_tokens: 1000, cache_read_tokens: 2000, output_tokens: 100
+    }) + '\\n';
+    writeFileSync(transcript, planner('gemini-4-neon-medium', 1));
+    const state = routes.get('GET /api/state');
+    const activate = routes.get('POST /api/conversation/visible');
+    assert.equal(state({ explicitEmpty: true }).apiValue, null);
+    assert.equal(activate({ conversationId: id, activatedAt: Date.now() }).apiValue.costUsd, 0.0048);
+    const setting = routes.get('POST /api/presentation');
+    assert.equal(state({ conversationId: id }).apiCycleId, 'gemini:weekly');
+    assert.equal(setting({ conversationId: id, key: 'quotaSelection', value: 'claude:5h' }).apiCycleId, 'gemini:weekly');
+    assert.equal(setting({ conversationId: id, key: 'apiPeriod', value: '5h' }).apiCycleId, 'gemini:5h');
+    assert.equal(setting({ conversationId: id, key: 'quotaSelection', value: 'gemini:weekly' }).apiCycleId, 'gemini:5h');
+    assert.equal(state({ conversationId: 'other-chat' }).apiValue, null);
+    globalThis.advanceClock = 900;
+    appendFileSync(transcript, planner('claude-sonnet-5-5-low', 2));
+    const { apiValue } = state({ conversationId: id });
+    assert.equal(apiValue.totalTokens, 6200);
+    assert.equal(apiValue.costUsd, 0.008);
+    const view = value => setting({ conversationId: id, key: 'apiProvider', value });
+    const gemini = view('gemini');
+    assert.equal(gemini.apiValue.costUsd, 0.0048);
+    assert.equal(gemini.apiValue.readTokens, 2000);
+    assert.equal(gemini.apiCycleId, 'gemini:5h');
+    assert.equal(gemini.activeProvider, 'claude');
+    assert.equal(gemini.characterId, 'claude');
+    assert.equal(state({ conversationId: id }).display.apiProvider, 'gemini');
+    assert.equal(state({ explicitEmpty: true }).apiCycleId, 'gemini:5h');
+    assert.equal(state({ explicitEmpty: true }).apiValue, null);
+    const claude = view('claude');
+    assert.equal(claude.apiValue.costUsd, 0.0032);
+    assert.equal(claude.apiValue.totalTokens, 3100);
+    assert.equal(claude.apiCycleId, 'claude:5h');
+    assert.equal(claude.quotaSelection, 'gemini:weekly');
+    assert.equal(view('auto').apiValue.costUsd, 0.008);
+    assert.equal(state({ conversationId: id }).apiCycleId, 'claude:5h');
+    assert.equal(state({ conversationId: id }).quotaSelection, 'gemini:weekly');
+    assert.equal(state({ explicitEmpty: true }).apiCycleId, null);
+    assert.equal(state({ conversationId: id }).apiValueCycle, null);
+  `, { scopedHost: true, controlledClock: true });
+});
+
 test('desktop startup uses the clicked pane before spawning and late background requests preserve it', t => {
   runSidecarTest(t, `
     const { mkdirSync, writeFileSync } = await import('node:fs');
@@ -2907,7 +3090,7 @@ test('sidecar shows the contextual pout and resumes its pose after playback', t 
     assert.equal(work.state, 'pout_turn');
     assert.equal(work.work, 'coding');
     assert.match(work.notice.text, /刚数到哪/);
-    assert.equal(finish({ token: work.oneShotToken }).state, 'coding');
+    assert.equal(finish({ token: work.oneShotToken }).state, 'holo_desk');
   `, { controlledClock: true });
 });
 
@@ -3090,6 +3273,19 @@ test('all 37 actions and interaction pools have copy in all four languages', () 
   assert.equal(normalizeLanguage('EN'), 'en');
 });
 
+test('sidebar palette defaults to Google and persists independently of display settings', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'gemini-palette-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const path = join(directory, 'unified-config.json');
+  assert.equal(readUnifiedConfig(path).sidebarPalette, 'google');
+  for (const sidebarPalette of ['native', 'aurora', 'sakura', 'google']) {
+    assert.ok(setUnifiedConfig({ sidebarPalette }, path));
+    assert.ok(setUnifiedConfig({ language: 'ja' }, path));
+    assert.equal(setUnifiedConfig({ sidebarPalette: 'unknown' }, path), false);
+    assert.equal(readUnifiedConfig(path).sidebarPalette, sidebarPalette);
+  }
+});
+
 test('unified configuration migrates legacy files once and preserves all eight visibility masks', t => {
   const directory = mkdtempSync(join(tmpdir(), 'gemini-p1-config-'));
   t.after(() => rmSync(directory, { recursive: true }));
@@ -3105,9 +3301,10 @@ test('unified configuration migrates legacy files once and preserves all eight v
     showPet: false, showQuotaRing: true, showContextRing: false, lastActiveDesktopMask: 2,
     quotaRingDisplay: 'always', contextRingDisplay: 'hidden', edgeInset: 0, ignoreReducedMotion: false, showDockIcon: false,
     characterPosition: { x: 326, y: 273 }, quotaRingPosition: null, contextRingPosition: null,
-    language: 'zh', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
-    side: 'right', scale: 1.2, skin: 'auto', quotaSelection: 'claude:weekly', contextRingMode: 'percent',
-    showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false,
+    language: 'zh', apiProvider: 'auto', apiPeriod: 'weekly', sidebarPalette: 'google', sfxEnabled: true, showBubble: false, quietBubbles: false, alwaysOnTop: false,
+    side: 'right', scale: 1.2, skin: 'auto', claudeSkin: 'auto', characterMode: 'auto', defaultCharacter: 'gemini',
+    quotaSelection: 'claude:weekly', contextRingMode: 'percent',
+    showSidecarDesktopControls: true, showSidecarContextCard: true, showSidecarQuotaCard: false, showAllModelQuotas: false,
     checkUpdates: true, autoMode: true, autoStartDesktop: false, pinned: null, revision: 1,
     weeklyQuotaSegmentMode: 'schedule', weeklyQuotaDays: [1, 2, 3, 4, 5, 6, 0], weeklyQuotaSegments: 7
   });
@@ -3153,6 +3350,7 @@ test('native sidecar serves a parseable import-free /app.js bundle', t => {
     const { Script } = await import('node:vm');
     assert.doesNotThrow(() => new Script(bundleText));
     assert.match(bundleText, /function renderContextBreakdown/);
+    assert.match(bundleText, /function renderApiValue/);
     assert.match(bundleText, /function renderQuotaMeter/);
     assert.match(bundleText, /function normalizeWeeklyQuotaSegments/);
     assert.match(bundleText, /bell: \[/);
@@ -3585,7 +3783,7 @@ test('desktop recovers to search and rotates while fresh same-category hooks kee
     hook.seed({ ...retry, event: elapsed % 2000 ? 'PreToolUse' : 'PostToolUse',
       eventId: 'search-' + elapsed, updatedAt: now, errorUntil: null, recoveryUntil: null });
     const snapshot = snap();
-    assert.equal(snapshot.pose, ['searching', 'reading', 'notes', 'holo_panels'][Math.floor(elapsed / workPoseMs) % 4]);
+    assert.equal(snapshot.pose, ['searching', 'reading', 'holo_panels', 'notes'][Math.floor(elapsed / workPoseMs) % 4]);
     assert.equal(snapshot.work, 'searching');
   }
   assert.equal(leasedWork({ ...retry, state: 'sweat', turnHadError: true }, now), 'searching');
@@ -3826,7 +4024,7 @@ test('sidebar resumes reading after a bounded automatic Crunching reaction', t =
     assert.equal(recovering.work, 'reading');
     assert.equal(tick(3000).state, 'sweat');
     assert.equal(tick(350).state, 'reading');
-    assert.equal(tick(5000).state, 'notes');
+    assert.match(tick(5000).state, /^(?:reading_scroll|holo_panels|notes)$/);
   `, { controlledClock: true });
 });
 
@@ -4037,6 +4235,22 @@ test('desktop switches at the loop boundary, retains only the latest target, and
   assert.equal(a.loop, false, 'work-to-idle still waits for loop boundary');
   video.flush();
   assert.equal(b.src, 'idle.webm', 'flush completes a pending work-to-idle transition immediately when a toy starts');
+});
+
+test('a pose transition at the start of a repeated video does not wait for another full loop', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const element = { loop: true, currentTime: 0.12, duration: 5, playbackRate: 1,
+    played: { length: 1, end: () => 4.97 } };
+  const target = { action: { id: 'thinking_chin' } };
+  const front = { action: { id: 'thinking' }, element };
+  const boundary = createLoopBoundary(() => assert.fail('unexpected deferred transition'));
+  assert.equal(boundary.defer(front, target, { moving: true }), false);
+  assert.equal(element.loop, true);
+
+  element.played.end = () => 0.12;
+  assert.equal(boundary.defer(front, target, { moving: true }), true);
+  assert.equal(element.loop, false);
+  boundary.clear();
 });
 
 test('feather wand separates grip and tail inertia and classifies distance, flicks and cooldown', () => {
@@ -4482,9 +4696,9 @@ test('sidebar keeps an ambient clip through work and starts the work clock after
     work();
     assert.equal(state().oneShotToken, done.oneShotToken);
     assert.equal(tick(4500).oneShotToken, done.oneShotToken);
-    assert.equal(finish(done.oneShotToken).state, 'coding');
-    assert.equal(tick(4999).state, 'coding');
-    assert.equal(tick(1).state, 'holo_desk');
+    assert.equal(finish(done.oneShotToken).state, 'holo_desk');
+    assert.equal(tick(4999).state, 'holo_desk');
+    assert.match(tick(1).state, /^(?:coding|coding_laptop)$/);
   `, { beforeImport: `
     let now = new Date(2026, 11, 8, 15).getTime();
     Date.now = () => now;
@@ -4638,6 +4852,10 @@ test('sidebar renders desktop control and update preferences and wires their act
   assert.equal(setUnifiedConfig({ showSidecarDesktopControls: 'no' }, configPath), false);
   assert.equal(setUnifiedConfig({ showSidecarDesktopControls: false }, configPath), true);
   assert.equal(readUnifiedConfig(configPath).showSidecarDesktopControls, false);
+
+  assert.equal(readUnifiedConfig(configPath).showAllModelQuotas, false);
+  assert.ok(setUnifiedConfig({ showAllModelQuotas: true }, configPath));
+  assert.equal(readUnifiedConfig(configPath).showAllModelQuotas, true);
 
   function node(tag = 'div') {
     const events = new Map();
@@ -4794,6 +5012,10 @@ test('sidebar renders desktop control and update preferences and wires their act
     petCount: 0,
     language: 'en',
     update,
+    context: { model: 'gemini-4-neon' },
+    apiValue: { savingsUsd: 8.56, readTokens: 3000000 },
+    apiCycleId: 'gemini:weekly',
+    apiValueCycle: { name: 'Gemini · Weekly', savingsUsd: 132.42, readTokens: 54000000 },
     quotaSelection: 'gemini:5h',
     settings: { autoMode: true, showBubble: true, quietBubbles: true, sfxEnabled: false, showQuota: true },
     display: {
@@ -4813,6 +5035,9 @@ test('sidebar renders desktop control and update preferences and wires their act
           { id: 'gemini:weekly', period: 'Weekly limit', fraction: 0.9, percentage: '90%', countdown: 'Resets in 6d' },
           { id: 'gemini:5h', period: '5h limit', fraction: 0.8, percentage: '80%', countdown: 'Resets in 4h' }
         ]
+      }, {
+        name: 'Claude and GPT models',
+        rows: [{ id: 'claude:5h', period: '5h limit', fraction: 0.6, percentage: '60%', countdown: 'Resets in 2h' }]
       }]
     }
   };
@@ -4840,7 +5065,7 @@ test('sidebar renders desktop control and update preferences and wires their act
       updateRequests.push(JSON.parse(options.body));
       snapshot.update = null;
     }
-    for (const row of snapshot.quota.groups[0].rows) {
+    for (const row of snapshot.quota.groups.flatMap(group => group.rows)) {
       row.meter = weeklyQuotaMeter({ ...row, resetTime }, snapshot.display, meterNow);
     }
     return Response.json(snapshot);
@@ -4848,7 +5073,9 @@ test('sidebar renders desktop control and update preferences and wires their act
 
   const browserScript = readFileSync(join(root, 'sidecars/gemini_chan/app.js'), 'utf8').replace(/^import .+;$/gm, '');
   runInNewContext(browserScript, {
-    createLruCache, createLoopBoundary,
+    hasBubbleRoom,
+    createLruCache, createLoopBoundary, bindRoleDuet: () => ({ update() {}, stop() {} }),
+    quotaName: (_language, name) => name,
     actionLabel, contextTooltip, normalizeLanguage, t: translate, createQuotePicker, createSoundPlayer, createQuoteThrottle,
     contextReadouts, contextTokenCount, renderContextBreakdown,
     normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter,
@@ -4866,6 +5093,60 @@ test('sidebar renders desktop control and update preferences and wires their act
   });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   await flush();
+
+  await t.test('cache summaries stay scoped and browsing quotas never rebinds the ring', async () => {
+    for (const [button, key, value] of [
+      ['character-claude', 'characterMode', 'claude'], ['api-gemini', 'apiProvider', 'gemini'],
+      ['character-auto', 'characterMode', 'auto'], ['api-auto', 'apiProvider', 'auto']
+    ]) {
+      await get(button).click();
+      assert.deepEqual(presentations.at(-1), { key, value });
+    }
+    const cycleButton = get('api-value-cycle-badge');
+    assert.equal(cycleButton.textContent, 'Gemini · Weekly');
+    for (const value of ['5h', 'weekly']) {
+      await cycleButton.click();
+      assert.deepEqual(presentations.at(-1), { key: 'apiPeriod', value });
+      assert.equal(cycleButton.textContent, value === '5h' ? 'Gemini · 5h' : 'Gemini · Weekly');
+    }
+    assert.equal(get('api-value-cache-summary').textContent, 'Saved $8.56');
+    assert.equal(get('api-value-cache-hits').textContent, '3.0M cache hit');
+    assert.equal(get('api-value-cycle-cache-summary').textContent, 'Saved $132.42');
+    assert.equal(get('api-value-cycle-cache-hits').textContent, '54.0M cache hit');
+    const visibility = () => get('pools').children.map(section => !section.hidden);
+    assert.deepEqual(visibility(), [true, false]);
+    get('view-claude').click();
+    assert.deepEqual(visibility(), [false, true]);
+    await get('refresh').click();
+    await flush();
+    assert.deepEqual(visibility(), [false, true]);
+    for (const model of ['claude-opus', 'gpt-oss', 'gemini-4-neon']) {
+      get('view-gemini').click();
+      snapshot.context.model = model;
+      snapshot.apiCycleId = model.startsWith('gemini') ? 'gemini:weekly' : 'claude:weekly';
+      await get('refresh').click();
+      await flush();
+      assert.deepEqual(visibility(), model.startsWith('gemini') ? [true, false] : [false, true]);
+    }
+    snapshot.context.model = '';
+    snapshot.apiCycleId = 'claude:weekly';
+    await get('refresh').click();
+    await flush();
+    assert.deepEqual(visibility(), [false, true]);
+    snapshot.context.model = 'gemini-4-neon';
+    snapshot.apiCycleId = 'gemini:weekly';
+    await get('refresh').click();
+    await flush();
+    const all = get('pref-showAllModelQuotas');
+    for (const checked of [true, false]) {
+      all.checked = checked;
+      all.dispatch('change');
+      await flush();
+      assert.equal(get('quota-switch').hidden, checked);
+      assert.deepEqual(visibility(), [true, checked]);
+    }
+    assert.deepEqual(selections, []);
+  });
 
   const outfit = get('pref-skin');
   assert.deepEqual(outfit.children.map(option => [option.value, option.textContent]), [
@@ -6213,7 +6494,9 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
       }
       setIgnoreMouseEvents(value) { this.ignored = value; }
       setMenuBarVisibility() {}
-      setAlwaysOnTop() {}
+      setVisibleOnAllWorkspaces() {}
+      setWindowButtonVisibility() {}
+      setAlwaysOnTop(enabled, level) { this.level = enabled && level; }
       setSkipTaskbar() {}
     }
     export class Tray extends EventEmitter { setToolTip() {} setContextMenu() {} }
@@ -6224,7 +6507,7 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
       register(_shortcut, callback) { this.toggle = callback; return true; },
       unregisterAll() {}
     };
-    export const nativeImage = { createFromPath: () => ({ resize: () => ({}) }) };
+    export const nativeImage = { createFromPath: () => ({ resize: () => ({ toPNG() {}, addRepresentation() {} }) }) };
   `;
   const electronUrl = 'data:text/javascript,' + encodeURIComponent(electron);
   const shapeUrl = 'data:text/javascript,' + encodeURIComponent(`
@@ -6248,6 +6531,10 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
   const loader = `
     export function resolve(name, context, next) {
       if (name === 'electron') return { url: ${JSON.stringify(electronUrl)}, shortCircuit: true };
+      if (name === './host-focus.mjs') return {
+        url: 'data:text/javascript,' + encodeURIComponent('export function watchHostFocus(cb) { globalThis.focusChanged = cb; return () => { globalThis.focusChanged = null; }; }'),
+        shortCircuit: true
+      };
       if (name === './x11-input-shape.mjs' && context.parentURL.endsWith('/desktop/main.mjs')) {
         return { url: ${JSON.stringify(shapeUrl)}, shortCircuit: true };
       }
@@ -6290,6 +6577,35 @@ function runDesktopMain(t, config, scenario, firstLoads = {}, beforeImport = '')
   assert.equal(readJson(join(runtime, 'desktop-pet.pid')), null, 'normal exit removes the published PID');
 }
 
+for (const os of ['darwin', 'win32', 'linux']) test(os + ' follows Antigravity without overriding manual hiding or global pinning', t => {
+  runDesktopMain(t, { alwaysOnTop: false }, `
+    const all = visible => [cat, quota, context].every(w => w.visible === visible);
+    assert.ok(all(false));
+    globalThis.focusChanged(true);
+    await eventually(() => all(true));
+    assert.equal(cat.level, 'floating');
+    globalShortcut.toggle();
+    globalThis.focusChanged(false);
+    globalThis.focusChanged(true);
+    assert.ok(all(false));
+    globalShortcut.toggle();
+    assert.ok(all(true));
+    globalThis.focusChanged(false);
+    assert.ok(all(false));
+    setUnifiedConfig({ alwaysOnTop: true });
+    await eventually(() => all(true));
+    assert.equal(cat.level, 'screen-saver');
+    assert.equal(globalThis.focusChanged, null);
+    setUnifiedConfig({ alwaysOnTop: false });
+    await eventually(() => all(false));
+    globalThis.focusChanged(true);
+    assert.ok(all(true));
+    globalThis.focusChanged(null);
+    assert.ok(all(true));
+    assert.equal(cat.level, false);
+  `, {}, `Object.defineProperty(process, 'platform', { value: '${os}' });`);
+});
+
 test('desktop keeps an ambient clip through work and starts the work clock after Done', t => {
   runDesktopMain(t, { showPet: true }, `
     const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
@@ -6322,9 +6638,9 @@ test('desktop keeps an ambient clip through work and starts the work clock after
     assert.equal(state().playbackToken, done.playbackToken);
     assert.equal(tick(4500).playbackToken, done.playbackToken);
     finish(done.playbackToken);
-    assert.equal(state().action.id, 'coding');
-    assert.equal(tick(4999).action.id, 'coding');
-    assert.equal(tick(1).action.id, 'holo_desk');
+    assert.equal(state().action.id, 'holo_desk');
+    assert.equal(tick(4999).action.id, 'holo_desk');
+    assert.match(tick(1).action.id, /^(?:coding|coding_laptop)$/);
   `, {}, `
     let now = new Date(2026, 11, 8, 15).getTime();
     Date.now = () => now;
@@ -6514,6 +6830,7 @@ test('desktop renderer idles on WebM, keeps one rAF through landing and resyncs 
         press = { id: 1, at: 0, element: character };
       } });`);
   const renderer = runInNewContext(source, {
+    hasBubbleRoom,
     window: { addEventListener() {}, pet: { setHitRegions() {}, finishDrag: async () => true } },
     document, clearTimeout, performance: { now: () => 20 }, getComputedStyle: () => ({ borderTopLeftRadius: '0' }),
     requestAnimationFrame: callback => { pending.set(++nextId, callback); return nextId; },
@@ -6522,6 +6839,7 @@ test('desktop renderer idles on WebM, keeps one rAF through landing and resyncs 
     ResizeObserver: class { observe() {} },
     createVideoSlots: () => ({ hasVideo: true, load() {}, sync: (...args) => media.push(args) }),
     createToyRenderer: () => ({ render() {}, draw: () => 0 }),
+    bindRoleDuet: () => ({ update() {}, stop() {} }),
     createLruCache, createQuoteThrottle: () => ({ reset() {}, discardPending() {} }),
     bindRingPopover: () => ({}), createSoundPlayer: () => ({}),
     measureVisibleHitRegions: () => [], characterHitRegions: () => [],
@@ -7158,7 +7476,7 @@ test('sidecar image cache retries failures and revokes evicted URLs; video cache
       } },
       document: {
         querySelector() {},
-        getElementById: () => ({ children: [], querySelector: () => ({ cloneNode() {} }), addEventListener() {} }),
+        getElementById: () => ({ children: [], querySelector: () => ({ cloneNode() {}, querySelectorAll: () => [] }), addEventListener() {} }),
         addEventListener() {}
       },
       setTimeout, clearTimeout, performance,
@@ -7276,16 +7594,16 @@ test('desktop serves only allowlisted skin media via the registered protocol and
     const snapshot = cat.messages.get('pet:update');
     assert.equal(snapshot.action.id, 'idle');
     assert.equal(snapshot.action.video, undefined);
-    const url = 'gemini-skin://night/moon.png';
+    const url = 'gemini-skin://gemini/night/moon.png';
     assert.equal(snapshot.action.frames[0], url);
     const image = get(url);
     assert.equal(image.headers.get('Content-Type'), 'image/png');
     assert.equal(await image.text(), 'moon');
-    const video = get('gemini-skin://night/clip.webm');
+    const video = get('gemini-skin://gemini/night/clip.webm');
     assert.equal(video.headers.get('Content-Type'), 'video/webm');
     assert.equal(await video.text(), 'clip');
-    for (const invalid of ['gemini-skin://night/draft.png', 'gemini-skin://night/../broken/moon.png',
-      'gemini-skin://night/%2e%2e/broken/moon.png', url + '?x=1', 'file:///moon.png']) {
+    for (const invalid of ['gemini-skin://gemini/night/draft.png', 'gemini-skin://gemini/night/../broken/moon.png',
+      'gemini-skin://gemini/night/%2e%2e/broken/moon.png', url + '?x=1', 'file:///moon.png']) {
       assert.equal(get(invalid).status, 404, invalid);
     }
     assert.equal(get(url, 'POST').status, 404);
@@ -7408,7 +7726,7 @@ test('desktop waits out a completion clip across 22:00 and saves outfit choices 
     cat.send('one-shot-ended', running.playbackToken);
     const dressed = cat.invoke('init');
     assert.equal(dressed.activeSkinId, 'pajamas');
-    assert.equal(dressed.action.video, 'gemini-skin://pajamas/idle.webm');
+    assert.equal(dressed.action.video, 'gemini-skin://gemini/pajamas/idle.webm');
     cat.send('menu');
     const menu = Menu.shown.find(({ label }) => label === 'Outfit').submenu;
     assert.deepEqual(menu.map(({ label, checked }) => [label, checked]), [
@@ -7558,4 +7876,166 @@ echo 'Please sign in' >&2; exit 1
     quota.send('report-quota');
     await eventually(() => readJson(quotaSnapshotPath)?.quota?.windows?.gemini5h?.fraction === 0.72);
   `, {}, `globalThis.mockQuota = { available: true, windows: { gemini5h: { fraction: 0.64, resetTime: null } } };`);
+});
+
+test('the sidecar follows a scoped Claude task and switches from its shared settings', t => {
+  runSidecarTest(t, `
+    const { hookStatePath } = await import('./scripts/runtime-paths.mjs');
+    const state = routes.get('GET /api/state');
+    const save = routes.get('POST /api/presentation');
+    const id = '235313e8-33db-4444-aaaa-98abd980bc5a';
+    const other = '235313e8-33db-4444-bbbb-98abd980bc5a';
+    writeJson(hookStatePath, { conversationId: id, modelSlug: 'claude-sonnet-4-6', state: 'coding',
+      event: 'PreInvocation', updatedAt: Date.now() });
+    const brief = state({ conversationId: id });
+    assert.equal(brief.characterId, 'claude');
+    assert.ok(!brief.action.video || brief.action.video.includes('/assets/characters/claude/'));
+    assert.equal(state({ conversationId: other }).characterId, 'gemini');
+    assert.equal(save({ conversationId: id, key: 'characterMode', value: 'gemini' }).characterId, 'gemini');
+    assert.equal(save({ conversationId: other, key: 'characterMode', value: 'claude' }).characterId, 'claude');
+  `);
+});
+
+test('the desktop character menu updates playback in place and stores the shared mode', t => {
+  runDesktopMain(t, { showPet: true }, `
+    assert.equal(cat.invoke('init').characterId, 'gemini');
+    cat.send('menu');
+    const picker = Menu.shown.find(entry => entry.label === 'Character').submenu;
+    assert.equal(picker[0].checked, true);
+    picker.find(entry => entry.label === 'Claude-chan').click();
+    assert.equal(readUnifiedConfig().characterMode, 'claude');
+    const switched = cat.invoke('init');
+    assert.equal(switched.characterId, 'claude');
+    assert.ok(!switched.action.video || switched.action.video.includes('/assets/characters/claude/'));
+    cat.send('menu');
+    const poses = () => Menu.shown.filter(entry => ['Work States', 'Reactions & Specials', 'Chill & Vibes'].includes(entry.label)).flatMap(entry => entry.submenu);
+    assert.equal(poses().length, 14);
+    assert.ok(Menu.shown.some(entry => entry.label === 'Claude-chan'));
+    poses().find(entry => entry.label === 'Coding').click();
+    assert.equal(cat.invoke('init').action.mediaId, 'coding');
+    Menu.shown.find(entry => entry.label === 'Character').submenu[0].click();
+    cat.send('menu');
+    assert.equal(poses().length, 37);
+    assert.equal(cat.invoke('init').characterId, 'gemini');
+  `);
+});
+
+test('hook model observation is scoped to invoking conversations and ignores downstream tool models', t => {
+  const hook = bridge(t);
+  const id = '235313e8-33db-4444-aaaa-98abd980bc5a';
+  const other = '235313e8-33db-4444-bbbb-98abd980bc5a';
+  const session = { conversationId: id, rootConversationId: id };
+  assert.equal(hook('PreInvocation', { ...session, modelName: 'Claude Sonnet 4.6' }).modelSlug, 'claude-sonnet-4.6');
+  assert.equal(hook('PostToolUse', { ...session, modelName: 'gemini-flash' }).modelSlug, 'claude-sonnet-4.6');
+  assert.equal(hook('PreInvocation', { conversationId: other, rootConversationId: id,
+    modelName: 'gemini-flash' }).modelSlug, undefined);
+  assert.equal(hook('PreInvocation', session).modelSlug, undefined);
+});
+
+test('parallel work evidence requires fresh root turns of different families on the same host', t => {
+  const runtime = mkdtempSync(join(tmpdir(), 'gemini-duet-hook-'));
+  t.after(() => rmSync(runtime, { recursive: true }));
+  const path = join(runtime, 'state.json');
+  const inject = (conversationId, rootConversationId, modelName) => {
+    const run = spawnSync(process.execPath, [join(root, 'scripts/hook-bridge.mjs')], {
+      env: { ...process.env, GEMINI_CHAN_DATA_DIR: runtime, GEMINI_CHAN_DISABLE_AUTOSTART: '1' },
+      input: JSON.stringify({ hookEventName: 'PreInvocation', conversationId, rootConversationId, modelName })
+    });
+    assert.equal(run.status, 0);
+  };
+  inject('root-a', 'root-a', 'gemini-4-neon');
+  inject('sub-b', 'root-a', 'claude-sonnet');
+  inject('unknown-root', undefined, 'claude-sonnet');
+  inject('root-g', 'root-g', 'gemini-4-neon');
+  assert.equal(readParallelDuet('root-a', Date.now(), path), undefined);
+  assert.equal(readJson(path).sessions['sub-b'].mainConversation, false);
+  inject('root-b', 'root-b', 'claude-sonnet');
+  const stored = readJson(path);
+  const time = Date.now();
+  const pairs = JSON.parse(readParallelDuet('root-a', time, path));
+  assert.equal(pairs.length, 2);
+  assert.equal(pairs.filter(([, related]) => related).length, 1);
+  assert.equal(JSON.parse(readParallelDuet(undefined, time, path)).some(([, related]) => related), false);
+  stored.sessions['root-b'].updatedAt = time + 2000;
+  writeJson(path, stored);
+  assert.equal(readParallelDuet('root-a', time, path), undefined, 'future lease is invalid');
+  stored.sessions['root-b'].updatedAt = time - workLeaseMs - 1;
+  writeJson(path, stored);
+  assert.equal(readParallelDuet('root-a', time, path), undefined, 'expired lease is invalid');
+  stored.sessions['root-b'].updatedAt = time;
+  stored.sessions['root-b'].appDataDir = '/mock-other-host';
+  stored.sessions['root-a'].appDataDir = '/mock-front-host';
+  writeJson(path, stored);
+  assert.equal(JSON.parse(readParallelDuet('root-a', time, path)).some(([, related]) => related), false);
+});
+
+test('sidecar serves the Claude catalog and all installed duet WebMs through validated exact routes', t => {
+  runSidecarTest(t, `
+    const state = routes.get('GET /api/state')();
+    for (const name of ['thinking', 'wave', 'running_progress']) {
+      const path = '/assets/characters/claude/videos/' + name + '.webm';
+      const response = routes.get('GET ' + path)();
+      assert.equal(response.status, 200);
+      assert.ok((await response.arrayBuffer()).byteLength > 0);
+    }
+    for (const name of ['highfive', 'parallel', 'relief', 'relief_claude']) {
+      const path = '/assets/duets/' + name + '.webm';
+      assert.equal(state.combinedDuets[name], path);
+      assert.equal(await routes.get('GET ' + path)().text(), name);
+    }
+    assert.equal(routes.has('GET /assets/duets/unrelated.webm'), false);
+  `, { copyPlugin: true, beforeImport: `
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    mkdirSync('assets/duets', { recursive: true });
+    for (const name of ['highfive', 'parallel', 'relief', 'relief_claude', 'unrelated']) {
+      writeFileSync('assets/duets/' + name + '.webm', name);
+    }
+  ` });
+});
+
+test('quota handoff recognizes only an actual empty and current family window', () => {
+  const now = 1_800_000_000_000;
+  const future = new Date(now + 60_000).toISOString();
+  const past = new Date(now - 1000).toISOString();
+  const quota = { available: true, windows: {
+    gemini5h: { fraction: 0.01, resetTime: future },
+    geminiWeekly: { fraction: 0, resetTime: past },
+    claude5h: { fraction: 0, resetTime: future }
+  } };
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now, now), now), 'claude');
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now - quotaSnapshotMaxAgeMs, now), now), undefined);
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now + 1, now), now), undefined);
+  quota.windows.gemini5h.fraction = 0;
+  assert.equal(exhaustedQuotaFamilies(freshQuota(quota, now - 1, now), now), 'gemini,claude');
+});
+
+test('focus readers ignore stale X11 answers, fall back on exit and stop cleanly', async () => {
+  const { watchHostFocus } = await import('../desktop/host-focus.mjs');
+  const { PassThrough } = await import('node:stream');
+  for (const platform of ['win32', 'linux']) {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.kill = () => child.killed = true;
+    const seen = [], queries = [];
+    const stop = watchHostFocus(value => seen.push(value), () => {}, platform, () => child,
+      (file, args, opts, finish) => queries.push(finish), { DISPLAY: ':0' });
+    if (platform === 'linux') {
+      child.stdout.write('_NET_ACTIVE_WINDOW(WINDOW): window id # 0x11\n_NET_ACTIVE_WINDOW(WINDOW): window id # 0x12\n');
+      queries[1](null, 'WM_CLASS(STRING) = "antigravity", "Antigravity"');
+      queries[0](null, 'WM_CLASS(STRING) = "other", "Other"');
+      child.stdout.write('_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n');
+    } else child.stdout.write('1\r\n0\r\n');
+    child.emit('close');
+    child.stdout.write('1\n');
+    stop();
+    assert.equal(child.killed, true);
+    assert.deepEqual(seen, [true, false, null]);
+  }
+});
+
+test('the overhead bubble leaves jumping clips extra headroom', () => {
+  const done = { id: 'done', video: 'done.webm' };
+  assert.equal(hasBubbleRoom(done, 'gemini'), false);
+  assert.equal(hasBubbleRoom(done, 'claude'), true);
+  assert.equal(hasBubbleRoom({ id: 'idle' }, 'claude'), false);
 });

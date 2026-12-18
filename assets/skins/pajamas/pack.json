@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "kind": "skin",
   "id": "pajamas",
+  "characterId": "gemini",
   "name": {
     "en": "Starlight Pajamas",
     "zh": "星月睡衣",

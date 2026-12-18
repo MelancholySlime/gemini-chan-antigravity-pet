@@ -1,7 +1,7 @@
 {
   "name": "gemini-chan-desktop",
   "productName": "Gemini-chan",
-  "version": "1.2.7",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "main": "main.mjs",

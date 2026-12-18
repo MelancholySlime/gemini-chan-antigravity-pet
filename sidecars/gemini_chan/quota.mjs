@@ -70,6 +70,14 @@ export function quotaPool(quota, id) {
   }
 }
 
+export function exhaustedQuotaFamilies(quota, now = Date.now()) {
+  if (!quota?.available) return undefined;
+  return quotaGroups.map(({ entries }) => entries.some(({ id }) => {
+    const pool = quotaPool(quota, id);
+    return pool?.fraction === 0 && (pool.resetTime == null || Date.parse(pool.resetTime) > now);
+  }) ? entries[0].id.split(':')[0] : undefined).filter(Boolean).join(',');
+}
+
 export function boundQuotaTier(quota, quotaSelection) {
   const pool = quotaPool(quota, quotaSelection);
   const fraction = pool?.fraction ?? null;

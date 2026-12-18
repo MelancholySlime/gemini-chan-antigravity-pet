@@ -14,7 +14,7 @@ export function readRoutedAsset(route, asset) {
   if (route.startsWith('/packs/skins/')) return readSkinMedia(asset);
   const directory = dirname(asset);
   const name = basename(asset);
-  const verified = route.startsWith('/assets/videos/') ? resolveVideo(directory, name)
+  const verified = route.endsWith('.webm') ? resolveVideo(directory, name)
     : resolveDefaultFile(directory, name, /^[\w-]+\.png$/i, 'frame');
   return verified && readFileSync(verified);
 }

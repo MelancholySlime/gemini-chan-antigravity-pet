@@ -1,8 +1,9 @@
+import { bindRoleDuet } from '../../scripts/role-duet.mjs';
 import { createLruCache } from '../../scripts/lru-cache.mjs';
 import { createLoopBoundary } from '../../scripts/loop-boundary.mjs';
-import { actionLabel, normalizeLanguage, t } from './i18n.mjs';
+import { actionLabel, normalizeLanguage, quotaName, t } from './i18n.mjs';
 import { contextReadouts, contextTokenCount, renderContextBreakdown } from '../../scripts/context-display.mjs';
-import { bubbleRemaining, createQuoteThrottle } from '../../desktop/quote-throttle.mjs';
+import { hasBubbleRoom, bubbleRemaining, createQuoteThrottle } from '../../desktop/quote-throttle.mjs';
 import { createQuotePicker } from './quotes.mjs';
 import { createSoundPlayer } from './sfx.mjs';
 import { normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy, renderQuotaMeter } from './quota-format.mjs';
@@ -10,6 +11,7 @@ import { normalizeWeeklyQuotaDays, normalizeWeeklyQuotaSegments, quotaMeterCopy,
 const $ = id => document.getElementById(id);
 const actions = new Map();
 const actionButtons = new Map();
+let claudeMenu = {};
 const defaultIdleFrame = '/assets/states/idle_01.png';
 const imageCache = createLruCache(12, promise => void promise.then(url => url && URL.revokeObjectURL(url)));
 const videoCache = createLruCache(8);
@@ -20,24 +22,32 @@ const motion = {
   get matches() { return !data?.display?.ignoreReducedMotion && reducedMotionQuery.matches; },
   addEventListener(type, listener) {
     if (type === 'change') motionListeners.add(listener);
-    reducedMotionQuery.addEventListener(type, listener);
+    reducedMotionQuery.addEventListener?.(type, listener);
   },
   removeEventListener(type, listener) {
     if (type === 'change') motionListeners.delete(listener);
     reducedMotionQuery.removeEventListener(type, listener);
   }
 };
+const roleDuet = bindRoleDuet($('pet'), () => panelIsVisible() && !motion.matches, async path => {
+  const blob = await videoBlob(path);
+  const url = URL.createObjectURL(blob.type === 'video/webm' ? blob : new Blob([blob], { type: 'video/webm' }));
+  return { url, dispose: () => URL.revokeObjectURL(url) };
+});
+motion.addEventListener('change', () => { if (motion.matches) roleDuet.stop(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) roleDuet.stop(); });
 const quotaRows = new Map();
 let data;
 let shown;
 let language;
 let pickers;
+let pickersByCharacter;
 const label = (key, values) => t(language, key, values);
 const sound = createSoundPlayer(window.AudioContext, () => Boolean(data?.settings.sfxEnabled));
 const displaySwitches = ['showPet', 'showQuotaRing', 'showContextRing'];
 const settingSwitches = ['showPet', 'alwaysOnTop', 'showDockIcon', 'autoStartDesktop', 'showSidecarDesktopControls', 'showSidecarContextCard',
-  'showSidecarQuotaCard', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion'];
-const settingChoices = ['quotaRingDisplay', 'contextRingDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin'];
+  'showSidecarQuotaCard', 'showAllModelQuotas', 'checkUpdates', 'showBubble', 'quietBubbles', 'sfxEnabled', 'ignoreReducedMotion'];
+const settingChoices = ['sidebarPalette', 'quotaRingDisplay', 'contextRingDisplay', 'side', 'scale', 'edgeInset', 'contextRingMode', 'quotaSelection', 'language', 'skin', 'characterMode'];
 const weeklyModeInput = $('pref-weeklyQuotaSegmentMode');
 const weeklyDaysGroup = $('pref-weeklyQuotaDays');
 const weeklySegmentsInput = $('pref-weeklyQuotaSegments');
@@ -46,6 +56,7 @@ let weeklyDaysDraft;
 let editingEdgeInset = false;
 let editingWeeklySegments = false;
 let contextKey;
+let apiValueKey;
 let quoteTimer;
 let clearVisual;
 let cancelVideoLoad;
@@ -155,13 +166,13 @@ function swapVisual(layers, cleanup, video = false) {
 }
 
 async function animateFrames(action, ownRevision, token) {
-  const idle = data?.fallbackFrame ?? defaultIdleFrame;
-  const files = action.frames.length ? action.frames : [idle];
+  const idle = data?.characterId === 'claude' ? data.fallbackFrame : data?.fallbackFrame ?? defaultIdleFrame;
+  const files = action.frames.length ? action.frames : idle ? [idle] : [];
   const frames = [];
   for (const file of files) {
     const frame = await loadFrame(file);
     if (ownRevision !== revision) return;
-    frames.push(frame || (file === idle || file === 'idle_01.png' ? null : await loadFrame(idle)));
+    frames.push(frame || (!idle || file === idle || file === 'idle_01.png' ? null : await loadFrame(idle)));
     if (ownRevision !== revision) return;
   }
 
@@ -196,6 +207,7 @@ async function animateFrames(action, ownRevision, token) {
 }
 
 function animate(action, token) {
+  $('pet').toggleAttribute('data-bubble-room', hasBubbleRoom(action, data?.characterId));
   if (token !== undefined && action.oneShot !== true) action = { ...action, oneShot: true };
   cancelVideoLoad?.();
   const ownRevision = ++revision;
@@ -367,6 +379,7 @@ function buildQuotaGroups(groups, interactive) {
         : '';
     if (provider) section.dataset.provider = provider;
     const heading = document.createElement('h3');
+    heading.className = 'model-badge';
     heading.id = 'quota-group-' + index;
     heading.textContent = group.name;
     section.setAttribute('aria-labelledby', heading.id);
@@ -391,6 +404,42 @@ function buildQuotaGroups(groups, interactive) {
     sections.push(section);
   }
   $('pools').replaceChildren(...sections);
+}
+
+// Browsing a provider is local to this view. Only a meter click changes the desktop ring.
+let quotaPreview;
+const quotaProviders = ['gemini', 'claude'];
+const switches = { character: 'characterMode', api: 'apiProvider' };
+for (const [prefix, key] of Object.entries(switches)) {
+  for (const value of ['auto', ...quotaProviders]) {
+    $(prefix + '-' + value).addEventListener('click', () => update('/api/presentation', { key, value }));
+  }
+}
+function activeProvider(snapshot) {
+  return snapshot && 'activeProvider' in snapshot ? snapshot.activeProvider : snapshot?.apiCycleId?.split(':')[0];
+}
+function renderQuotaView(snapshot) {
+  const sections = Array.from($('pools').children);
+  const single = !snapshot.display?.showAllModelQuotas &&
+    quotaProviders.every(id => sections.some(section => section.dataset.provider === id));
+  const model = activeProvider(snapshot) || snapshot.context?.model || snapshot.context?.modelLabel || '';
+  const current = /^(claude|gpt)/i.test(model) ? 'claude'
+    : /^(gemini|orchestrator)/i.test(model) ? 'gemini'
+    : snapshot.quotaSelection?.startsWith('claude:') ? 'claude' : 'gemini';
+  const visible = quotaPreview ?? current;
+  $('quota-switch').hidden = !single;
+  for (const id of quotaProviders) $('view-' + id).setAttribute('aria-pressed', String(id === visible));
+  for (const section of sections) {
+    section.hidden = single && section.dataset.provider !== visible;
+    section.children[0].hidden = single;
+  }
+}
+for (const id of quotaProviders) {
+  $('view-' + id).addEventListener('click', () => {
+    if (!data) return;
+    quotaPreview = id;
+    renderQuotaView(data);
+  });
 }
 
 function updateQuota(quota, selection, interactive) {
@@ -447,7 +496,13 @@ function render(snapshot) {
     hideQuote();
   }
   const { state, settings, hook, activeCount, pinned, petCount, quota } = snapshot;
-  const skinChanged = previous?.activeSkinId !== snapshot.activeSkinId;
+  const characterChanged = previous?.characterId !== snapshot.characterId;
+  const skinChanged = characterChanged || previous?.activeSkinId !== snapshot.activeSkinId;
+  if (characterChanged) {
+    pickers = pickersByCharacter?.[snapshot.characterId] ?? pickersByCharacter?.gemini;
+    quotes.reset();
+    hideQuote();
+  }
   if (previous && skinChanged) {
     videoCache.clear();
     imageCache.clear();
@@ -469,6 +524,7 @@ function render(snapshot) {
       immediate, moving: !cancelVideoLoad && panelIsVisible() && !motion.matches
     })) animate(target.action, target.token);
   } else if (immediate || !panelIsVisible() || motion.matches) loopBoundary.finish();
+  roleDuet.update(snapshot);
   if (!document.hidden && snapshot.notice?.id > noticeSeen) {
     noticeSeen = snapshot.notice.id;
     if (settings.showBubble || snapshot.notice.interactive) quotes.offer(snapshot.notice);
@@ -481,7 +537,8 @@ function render(snapshot) {
   else if (previous && snapshot.completion && snapshot.completion !== previous.completion &&
     !snapshot.desktopPet?.running && !document.hidden) void sound.play('done');
 
-  const statusAction = actions.get(snapshot.work) ?? action;
+  const workLabel = snapshot.characterId === 'claude' && snapshot.work === 'wrench' ? 'running' : snapshot.work;
+  const statusAction = actions.get(workLabel) ?? action;
   const showTool = settings.autoMode && hook?.tool &&
     (state === 'error' || (hook.relevant && statusAction?.group === 'work' && state !== 'done'));
   const mode = $('mode');
@@ -491,7 +548,9 @@ function render(snapshot) {
   $('mode-pin').hidden = settings.autoMode;
   $('resume-auto').hidden = settings.autoMode;
   const currentLabel = actionLabel(language, statusAction);
-  const pinnedLabel = actionLabel(language, actions.get(pinned));
+  const isClaude = snapshot.characterId === 'claude';
+  const menuPin = isClaude ? claudeMenu[pinned] ?? pinned : pinned;
+  const pinnedLabel = actionLabel(language, actions.get(menuPin));
   const activity = settings.autoMode
     ? [label('Auto'), currentLabel, ...(showTool ? [hook.tool] : [])].join(' · ')
     : pinnedLabel;
@@ -502,7 +561,7 @@ function render(snapshot) {
   setText('active', activeCount ? label('{count} active', { count: activeCount }) : '');
   $('pet-count').hidden = petCount === 0;
   setText('pet-count', '♡ ' + petCount);
-  $('pet').setAttribute('aria-label', label('Pet {name}', { name: 'Gemini-chan' }) +
+  $('pet').setAttribute('aria-label', label('Pet {name}', { name: snapshot.characterId === 'claude' ? 'Claude-chan' : 'Gemini-chan' }) +
     (petCount ? ' (' + label('{count} pets', { count: petCount }) + ')' : ''));
 
   $('quota-card').hidden = snapshot.display?.showSidecarQuotaCard === false;
@@ -510,21 +569,42 @@ function render(snapshot) {
   setText('auto-check', settings.autoMode ? '✓' : '↺');
   $('pinned').hidden = settings.autoMode;
   setText('pinned', label('Pinned: {action}', { action: pinnedLabel }));
+  for (const [prefix, key] of Object.entries(switches)) {
+    const selected = snapshot.display?.[key] ?? 'auto';
+    for (const id of ['auto', ...quotaProviders]) {
+      $(prefix + '-' + id).setAttribute('aria-pressed', String(id === selected));
+    }
+  }
+  if (characterChanged || newLanguage) {
+    setText('action-character', isClaude ? 'Claude-chan' : 'Gemini-chan');
+    $('actions').scrollTop = 0;
+  }
   for (const [id, { button, text }] of actionButtons) {
+    button.hidden = isClaude && Object.hasOwn(claudeMenu, id);
     text.textContent = actionLabel(language, actions.get(id));
-    button.setAttribute('aria-pressed', !settings.autoMode && id === pinned);
+    button.setAttribute('aria-pressed', !settings.autoMode && id === menuPin);
   }
   renderSettings(snapshot.display ?? {});
   renderUpdate(snapshot.display?.checkUpdates ? snapshot.update : null,
     previous?.display?.checkUpdates ? previous.update : null);
   renderUpdateFeedback();
   renderContext(snapshot.context);
+  const provider = snapshot.display?.apiProvider;
+  const scope = provider === 'gemini' ? 'Gemini' : provider === 'claude' ? 'Claude/GPT' : '';
+  setText('api-value-scope', (scope ? scope + ' · ' : '') + label('Conversation total · API list-price estimate'));
+  renderApiValue(snapshot.apiValue, snapshot.apiValueCycle, snapshot.apiCycleId, snapshot.display?.apiPeriod, Boolean(scope));
   const desktopHint = snapshot.desktopPet?.hint;
   $('desktop-notice').hidden = !desktopHint;
   setText('desktop-notice', desktopHint ? label(desktopHint) : '');
   $('desktop-setup').hidden = !snapshot.desktopPet?.setupCommand;
   if ($('desktop-setup').hidden) $('desktop-command').hidden = true;
+  if (previous?.conversationId !== snapshot.conversationId ||
+      activeProvider(previous) !== activeProvider(snapshot) ||
+      previous?.context?.model !== snapshot.context?.model ||
+      previous?.context?.modelLabel !== snapshot.context?.modelLabel ||
+      snapshot.display?.showAllModelQuotas) quotaPreview = undefined;
   updateQuota(quota, snapshot.quotaSelection, snapshot.display?.showSidecarDesktopControls !== false);
+  renderQuotaView(snapshot);
 }
 
 $('desktop-setup').addEventListener('click', async () => {
@@ -652,11 +732,13 @@ function renderSettings(config) {
   for (const key of settingChoices) {
     if (key !== 'edgeInset' || !editingEdgeInset) $('pref-' + key).value = String(config[key] ?? '');
   }
-  outfit.value = config.skin === 'auto' || skins.some(skin => skin.id === config.skin) ? config.skin : 'default';
+  const selection = config[data?.characterId === 'claude' ? 'claudeSkin' : 'skin'];
+  outfit.value = selection === 'auto' || skins.some(skin => skin.id === selection) ? selection : 'default';
   $('pref-quotaRingDisplay').value = config.showQuotaRing === false ? 'hidden' : config.quotaRingDisplay ?? 'always';
   $('pref-contextRingDisplay').value = config.showContextRing === false ? 'hidden' : config.contextRingDisplay ?? 'always';
   const edgeValue = $('pref-edgeInset-value');
   if (edgeValue && !editingEdgeInset) edgeValue.textContent = (config.edgeInset ?? 0) + 'px';
+  document.documentElement.dataset.palette = config.sidebarPalette ?? 'google';
   document.documentElement.dataset.desktopControls = String(config.showSidecarDesktopControls !== false);
   const active = data?.desktopPet?.active === true;
   const visible = active && displaySwitches.some(key => config[key]);
@@ -671,6 +753,86 @@ function renderSettings(config) {
   for (const id of ['toy-feather', 'toy-yarn']) $(id).disabled = !config.showPet;
 }
 
+const cycleButton = $('api-value-cycle-badge');
+cycleButton.addEventListener('click', () => {
+  if (!data) return;
+  return update('/api/presentation', () => ({
+    key: 'apiPeriod', value: data.display?.apiPeriod === '5h' ? 'weekly' : '5h'
+  }));
+});
+
+function renderApiValue(value, cycle, cycleId, period = 'weekly', manual = false) {
+  const key = JSON.stringify([value, cycle, cycleId, period, language, manual]);
+  if (key === apiValueKey) return;
+  apiValueKey = key;
+  const count = number => Number.isFinite(number) ? number.toLocaleString(language) : '—';
+  const dollars = number => {
+    if (!Number.isFinite(number)) return '—';
+    const format = new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (number > 0 && number < 0.01) return '< $' + format.format(0.01);
+    return '$' + format.format(number);
+  };
+  const setAmount = (id, text) => {
+    const node = $(id);
+    if (text.startsWith('$')) {
+      const prefix = document.createElement('span');
+      prefix.className = 'api-value-approx';
+      prefix.textContent = '≈';
+      node.replaceChildren(prefix, document.createTextNode(text));
+    } else {
+      node.textContent = text;
+    }
+  };
+  const percent = number => Number.isFinite(number)
+    ? new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 }).format(number)
+    : null;
+  const family = cycleId?.split(':')[0];
+  const provider = family === 'claude' ? 'Claude / GPT' : 'Gemini';
+  const duration = period === '5h' ? '5h' : 'Weekly';
+  const caption = family ? quotaName(language, provider + ' · ' + duration) : label(duration);
+  cycleButton.hidden = false;
+  cycleButton.dataset.family = family ?? '';
+  cycleButton.textContent = manual ? label(duration) : caption.replace('Claude / GPT', 'Claude/GPT');
+  cycleButton.title = label('Switch API period to {period}', { period: label(period === '5h' ? 'Weekly' : '5h') });
+  cycleButton.setAttribute('aria-label', caption + '. ' + cycleButton.title);
+  setAmount('api-value-cost', dollars(value?.costUsd));
+  setAmount('api-value-cycle-cost', dollars(cycle?.costUsd));
+  const rate = percent(value?.hitRate);
+  for (const [prefix, usage] of [['api-value-cache', value], ['api-value-cycle-cache', cycle]]) {
+    const summary = $(prefix + '-summary');
+    const priced = Number.isFinite(usage?.savingsUsd);
+    const tokens = Number.isFinite(usage?.readTokens) ? contextTokenCount(usage.readTokens) : null;
+    summary.dataset.saved = String(priced && usage.savingsUsd > 0);
+    summary.textContent = priced ? label('Saved {amount}', { amount: dollars(usage.savingsUsd) }) : '';
+    setText(prefix + '-hits', tokens ? label('{tokens} cache hit', { tokens })
+      : priced ? '' : label('Cache details unavailable'));
+  }
+  setText('api-value-input', count(value?.uncachedTokens));
+  setText('api-value-cache', count(value?.readTokens) + (rate === null ? '' : ' · ' + rate));
+  $('api-value-write-label').hidden = $('api-value-writes').hidden = !value?.writeTokens;
+  setText('api-value-writes', count(value?.writeTokens));
+  setText('api-value-output', count(value?.outputTokens));
+  setText('api-value-total', count(value?.totalTokens));
+  setText('api-value-read-cost', dollars(value?.cacheReadUsd));
+  setText('api-value-full-price', dollars(value?.fullInputUsd));
+  const cycleSection = $('api-value-cycle-section');
+  cycleSection.hidden = !cycle;
+  if (cycle) {
+    const pool = quotaName(language, cycle.name);
+    const chats = cycle.conversations === 1 ? label('{pool} cycle · 1 chat', { pool })
+      : label('{pool} cycle · {count} chats', { pool, count: count(cycle.conversations ?? 0) });
+    const cycleRate = percent(cycle.hitRate);
+    setText('api-value-cycle-scope', chats);
+    setText('api-value-cycle-saved', dollars(cycle.savingsUsd));
+    setText('api-value-cycle-cache', count(cycle.readTokens) + (cycleRate === null ? '' : ' · ' + cycleRate));
+    setText('api-value-cycle-total', count(cycle.totalTokens));
+    setText('api-value-cycle-full-price', dollars(cycle.fullInputUsd));
+  }
+  const note = value?.unpricedCalls || cycle?.unpricedCalls ? label('Some model calls have no list price') : '';
+  setText('api-value-note', note);
+  $('api-value-note').hidden = !note;
+}
+
 function renderContext(context) {
   const key = JSON.stringify([context?.etag ?? context, language]);
   if (key === contextKey) return;
@@ -681,7 +843,7 @@ function renderContext(context) {
   $('context-model').title = $('context-model').textContent;
   setText('context-percent', percent);
   setText('context-tokens', tokens);
-  setText('context-cache', usedPct === null ? '—' : label('Cache hit {percent}% ({tokens})', {
+  setText('context-cache', usedPct === null ? '—' : label('Last call cache hit {percent}% ({tokens})', {
     percent: Math.round(context.cacheHitRate ?? 0), tokens: contextTokenCount(context.cacheReadTokens)
   }));
   setText('context-capacity', usedPct === null ? '—' : context.compactionCount
@@ -750,6 +912,7 @@ function watchPanelVisibility() {
     panelIntersects = visible;
     if (!visible) {
       activation = undefined;
+      roleDuet.stop();
       loopBoundary.finish();
     }
     void poll();
@@ -869,6 +1032,7 @@ function closeActions() {
 
 function positionActions(x, y, context) {
   const menu = $('actions');
+  menu.scrollTop = 0;
   menu.style.left = Math.min(Math.max(8, x), Math.max(8, innerWidth - menu.offsetWidth - 8)) + 'px';
   menu.style.top = Math.min(Math.max(8, y), Math.max(8, innerHeight - menu.offsetHeight - 8)) + 'px';
   if (context) $('auto').focus();
@@ -957,8 +1121,9 @@ for (const key of [...settingSwitches, ...settingChoices]) {
     if (key === 'edgeInset') editingEdgeInset = false;
     const value = settingSwitches.includes(key) ? control.checked : key === 'scale' || key === 'edgeInset' ? Number(control.value) : control.value;
     if (key === 'sfxEnabled' && value) void sound.unlock();
-    void update('/api/presentation', { key, value }).then(() => {
+    void update('/api/presentation', { key: key === 'skin' && data?.characterId === 'claude' ? 'claudeSkin' : key, value }).then(() => {
       if (data?.display) renderSettings(data.display);
+      if (key === 'characterMode' && data?.display?.characterMode === value && $('settings').open) $('settings').close();
       if (key === 'sfxEnabled' && value && data?.display?.sfxEnabled) void sound.play('pet');
     });
   });
@@ -1018,8 +1183,13 @@ $('refresh').addEventListener('click', refreshQuota);
 
 async function start() {
   try {
-    const { actions: catalog, quoteBooks, fallbackFrame } = await json('/api/actions');
-    pickers = Object.fromEntries(Object.entries(quoteBooks ?? {}).map(([id, book]) => [id, createQuotePicker(book)]));
+    const response = await json('/api/actions');
+    const { actions: catalog, quoteBooks, claudeQuotes, fallbackFrame } = response;
+    claudeMenu = response.claudeMenu ?? {};
+    const makePickers = books => Object.fromEntries(Object.entries(books ?? {})
+      .map(([id, book]) => [id, createQuotePicker(book)]));
+    pickersByCharacter = { gemini: makePickers(quoteBooks), claude: makePickers(claudeQuotes) };
+    pickers = pickersByCharacter.gemini;
     for (const action of catalog) {
       actions.set(action.id, action);
       const button = document.createElement('button');

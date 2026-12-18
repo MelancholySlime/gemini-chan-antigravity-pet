@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-palette="google">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,7 +10,7 @@
 <body>
   <main class="panel">
     <header class="panel-header">
-      <h1><span aria-hidden="true">✦</span> Gemini-chan</h1>
+      <h1 class="sr-only">Gemini-chan</h1>
       <div class="panel-controls">
         <button id="desktop-pet" class="small-button" type="button" aria-pressed="false" title="Show the desktop overlay" data-desktop-control>
           <span aria-hidden="true">▣</span> <span id="desktop-status" data-text="Desktop Pet">Desktop Pet</span>
@@ -38,13 +38,6 @@
     <input id="desktop-command" type="text" readonly data-label="Desktop install command" aria-label="Desktop install command" data-desktop-control hidden>
 
     <section class="studio surface" data-label="Companion" aria-label="Companion">
-      <div id="quote" class="bubble" data-bubble-style="speech" role="button" tabindex="0" aria-live="polite" data-title="Pop speech bubble" title="Pop speech bubble" hidden>
-        <span id="quote-line" class="quote-line"></span>
-        <span class="bubble-heart" aria-hidden="true">♡</span>
-        <svg class="bubble-tail" viewBox="0 0 16 10" aria-hidden="true">
-          <path d="M.5 0 4.5 8.5Q4.7 9 5.2 8.6L15.5 0"/>
-        </svg>
-      </div>
       <button id="pet" class="pet" type="button" aria-label="Pet Gemini-chan" aria-controls="actions">
         <span class="sprite" id="sprite" aria-hidden="true">
           <svg class="placeholder" viewBox="0 0 160 160" fill="none" aria-hidden="true">
@@ -53,8 +46,20 @@
             <path d="M65 80h1m28 0h1m-19 9c2 3 6 3 8 0" stroke="currentColor" stroke-linecap="round" stroke-width="4"/>
           </svg>
         </span>
+        <span id="role-duet" class="role-duet" aria-hidden="true" hidden>
+          <video class="role-duet-film" muted playsinline preload="auto" hidden></video>
+          <video muted playsinline preload="auto"></video>
+          <video muted playsinline preload="auto"></video>
+        </span>
         <span id="hearts" class="hearts" aria-hidden="true"></span>
       </button>
+      <div id="quote" class="bubble" data-bubble-style="speech" role="button" tabindex="0" aria-live="polite" data-title="Pop speech bubble" title="Pop speech bubble" hidden>
+        <span id="quote-line" class="quote-line"></span>
+        <span class="bubble-heart" aria-hidden="true">♡</span>
+        <svg class="bubble-tail" viewBox="0 0 16 10" aria-hidden="true">
+          <path d="M.5 0 4.5 8.5Q4.7 9 5.2 8.6L15.5 0"/>
+        </svg>
+      </div>
       <div class="stage-badges">
         <div class="status">
           <button id="mode" class="small-button mode" type="button" title="Choose an action" popovertarget="actions" aria-controls="actions" disabled>
@@ -94,6 +99,60 @@
       </details>
     </section>
 
+    <section id="api-value-card" class="api-value-card surface" aria-labelledby="api-value-heading">
+      <header class="api-value-header">
+        <h2 id="api-value-heading" data-text="API-equivalent value">API-equivalent value</h2>
+        <button type="button" id="api-value-cycle-badge" class="model-badge api-value-badge" hidden></button>
+      </header>
+      <div id="api-switch" class="provider-switch" role="group" aria-labelledby="api-value-heading">
+        <button id="api-auto" type="button" data-text="Auto" aria-pressed="true">Auto</button>
+        <button id="api-gemini" type="button" aria-pressed="false">Gemini</button>
+        <button id="api-claude" type="button" aria-pressed="false">Claude/GPT</button>
+      </div>
+      <div class="api-value-tiles">
+        <div class="api-value-tile" data-tone="session">
+          <span class="api-value-tile-label" data-text="This conversation">This conversation</span>
+          <strong id="api-value-cost" class="api-value-amount">—</strong>
+          <div class="api-value-efficiency">
+            <span id="api-value-cache-hits" class="api-value-hits"></span>
+            <span id="api-value-cache-summary" class="api-value-saved">—</span>
+          </div>
+        </div>
+        <div id="api-value-cycle-tile" class="api-value-tile" data-tone="cycle">
+          <span class="api-value-tile-label" data-text="Current cycle">Current cycle</span>
+          <strong id="api-value-cycle-cost" class="api-value-amount">—</strong>
+          <div class="api-value-efficiency">
+            <span id="api-value-cycle-cache-hits" class="api-value-hits"></span>
+            <span id="api-value-cycle-cache-summary" class="api-value-saved">—</span>
+          </div>
+        </div>
+      </div>
+      <details class="api-value-details">
+        <summary data-text="Details">Details</summary>
+        <p id="api-value-scope" data-text="Conversation total · API list-price estimate">Conversation total · API list-price estimate</p>
+        <p id="api-value-limits" data-text="Uses recorded tokens. Fees such as cache storage are excluded.">Uses recorded tokens. Fees such as cache storage are excluded.</p>
+        <dl class="api-value-metrics">
+          <dt data-text="Uncached input">Uncached input</dt><dd id="api-value-input">—</dd>
+          <dt data-text="Cache hits">Cache hits</dt><dd id="api-value-cache">—</dd>
+          <dt id="api-value-write-label" data-text="Cache writes" hidden>Cache writes</dt><dd id="api-value-writes" hidden>—</dd>
+          <dt data-text="Output tokens">Output tokens</dt><dd id="api-value-output">—</dd>
+          <dt data-text="Total tokens">Total tokens</dt><dd id="api-value-total">—</dd>
+          <dt data-text="Estimated cache read value">Estimated cache read value</dt><dd id="api-value-read-cost">—</dd>
+          <dt data-text="With reads at full input price">With reads at full input price</dt><dd id="api-value-full-price">—</dd>
+        </dl>
+        <div id="api-value-cycle-section" hidden>
+          <p id="api-value-cycle-scope"></p>
+          <dl class="api-value-metrics api-value-cycle-metrics">
+            <dt data-text="Cache saved">Cache saved</dt><dd id="api-value-cycle-saved">—</dd>
+            <dt data-text="Cache hits">Cache hits</dt><dd id="api-value-cycle-cache">—</dd>
+            <dt data-text="Total tokens">Total tokens</dt><dd id="api-value-cycle-total">—</dd>
+            <dt data-text="With reads at full input price">With reads at full input price</dt><dd id="api-value-cycle-full-price">—</dd>
+          </dl>
+        </div>
+      </details>
+      <p id="api-value-note" hidden></p>
+    </section>
+
     <section id="quota-card" class="quota-card surface" aria-labelledby="quota-heading">
       <header class="quota-header">
         <h2 id="quota-heading" data-text="Model Quotas">Model Quotas</h2>
@@ -101,6 +160,10 @@
         <button id="refresh" data-label="Refresh Quota" data-title="Refresh Quota" class="icon-button" type="button" title="Refresh quota" aria-label="Refresh quota">↻</button>
       </header>
       <p id="quota-message" data-text="Checking quotas…" role="status">Checking quotas…</p>
+      <div id="quota-switch" class="provider-switch" role="group" aria-labelledby="quota-heading" hidden>
+        <button id="view-gemini" type="button" aria-controls="pools" aria-pressed="false">Gemini</button>
+        <button id="view-claude" type="button" aria-controls="pools" aria-pressed="false">Claude &amp; GPT</button>
+      </div>
       <div id="pools"></div>
       <template id="quota-row">
         <button type="button" class="pool" aria-pressed="false">
@@ -122,6 +185,12 @@
   </main>
 
   <div id="actions" data-label="Companion actions" class="actions" popover="auto" role="group" aria-label="Companion actions">
+    <div class="character-heading"><span data-text="Character">Character</span><strong id="action-character">Gemini-chan</strong></div>
+    <div id="character-switch" class="provider-switch" role="group" data-label="Character" aria-label="Character">
+      <button id="character-auto" type="button" data-text="Auto" aria-pressed="true">Auto</button>
+      <button id="character-gemini" type="button" aria-pressed="false">Gemini</button>
+      <button id="character-claude" type="button" aria-pressed="false">Claude</button>
+    </div>
     <button id="auto" class="menu-button" type="button" aria-pressed="true">
       <span id="auto-check" class="menu-icon" aria-hidden="true">✓</span> <span data-text="Auto · Follow Agent">Auto · Follow Agent</span>
     </button>
@@ -206,9 +275,18 @@
       </label>
     </fieldset>
     <fieldset><legend data-text="Sidebar">Sidebar</legend>
+      <label><span data-text="Color Theme">Color Theme</span>
+        <select id="pref-sidebarPalette">
+          <option value="google">Google</option>
+          <option value="native" data-text="Native">Native</option>
+          <option value="aurora" data-text="Aurora">Aurora</option>
+          <option value="sakura" data-text="Sakura">Sakura</option>
+        </select>
+      </label>
       <label><span data-text="Show Desktop Controls">Show Desktop Controls</span><input type="checkbox" id="pref-showSidecarDesktopControls"></label>
       <label><span data-text="Show Context Card">Show Context Card</span><input type="checkbox" id="pref-showSidecarContextCard"></label>
       <label><span data-text="Show Quota Card">Show Quota Card</span><input type="checkbox" id="pref-showSidecarQuotaCard"></label>
+      <label><span data-text="Show all model quotas">Show all model quotas</span><input type="checkbox" id="pref-showAllModelQuotas"></label>
       <label><span data-text="Check for updates">Check for updates</span><input type="checkbox" id="pref-checkUpdates"></label>
       <div class="update-check">
         <button id="update-now" class="small-button" type="button" data-text="Check now">Check now</button>
@@ -234,6 +312,13 @@
       </div>
       <label id="weekly-segment-count" hidden><span data-text="Segments">Segments</span>
         <input type="number" id="pref-weeklyQuotaSegments" min="2" max="20" step="1" value="7">
+      </label>
+      <label><span data-text="Character">Character</span>
+        <select id="pref-characterMode">
+          <option value="auto" data-text="Automatic">Automatic</option>
+          <option value="gemini">Gemini-chan</option>
+          <option value="claude">Claude-chan</option>
+        </select>
       </label>
       <label><span data-text="Outfit">Outfit</span>
         <select id="pref-skin">

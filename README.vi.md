@@ -2,11 +2,11 @@
   <img src="assets/logo.png" alt="Gemini-chan" width="104" />
 </p>
 
-<h1 align="center">Gemini-chan cho Google Antigravity</h1>
+<h1 align="center">Gemini-chan &amp; Claude-chan cho Google Antigravity</h1>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Code-MIT-7964bd?style=flat-square" alt="Giấy phép mã nguồn MIT" /></a>
-  <img src="https://img.shields.io/badge/Zero%20Dependencies-7964bd?style=flat-square" alt="Không phụ thuộc thư viện ngoài" />
+  <img src="https://img.shields.io/badge/Version-2.0.0-7964bd?style=flat-square" alt="Phiên bản 2.0.0" />
   <img src="https://img.shields.io/badge/Zero%20Context%20Tokens-7964bd?style=flat-square" alt="Không tốn Context Tokens" />
   <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-7964bd?style=flat-square" alt="macOS · Windows · Linux" />
 </p>
@@ -16,20 +16,27 @@
 </p>
 
 <p align="center">
-  Cô bé dõi theo từng bản build của bạn, đỏ mặt khi được xoa đầu, và rất để tâm mỗi khi quota xuống thấp.
+  Chọn Gemini-chan hoặc Claude-chan trên thanh bên hoặc màn hình desktop.<br />Ở chế độ Auto, khi bạn đổi mô hình giữa chừng, cả hai sẽ đập tay và bàn giao công việc.
 </p>
 
 <p align="center">
-  <img src="docs/images/gemini-chan-preview.gif" width="640" alt="Gemini-chan trên thanh bên Antigravity và nổi trên màn hình desktop, hiển thị đồng hồ hạn mức trực tiếp, tương tác xoa đầu và các biểu cảm hoạt hình" />
+  <a href="https://x.com/OrangeOrcaDraws/status/2133926590837092696"><img src="docs/images/x-demo-54s.webp" width="880" alt="Video đầy đủ về Gemini-chan và Claude-chan trên thanh bên và màn hình desktop" /></a>
+</p>
+
+<p align="center">
+  <a href="https://x.com/OrangeOrcaDraws/status/2133926590837092696">Xem video có âm thanh trên X (54 giây)</a> · <a href="https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet/releases/tag/v2.0.0">Tải v2.0.0</a>
 </p>
 
 ## Điểm nổi bật
 
 - **Thanh bên (Sidebar) gốc + Cầu nối cho Antigravity IDE + Thú cưng nổi trên màn hình (tùy chọn).** Sử dụng định dạng plugin chuẩn của Antigravity (`plugin.json`, 6 lifecycle hooks trong `hooks.json` và một auxiliary-pane sidecar), tích hợp sẵn bộ mở rộng Sidebar qua kênh Node IPC không mở cổng mạng (`ide/`) dành riêng cho **Antigravity IDE**, cùng ứng dụng thú cưng nổi Electron (`Always on Top`) tùy chọn. Gemini-chan là dự án fan-made không chính thức.
-- **37 trạng thái hoạt ảnh WebM.** Cả thanh bên lẫn thú cưng nổi trên màn hình dùng chung 37 hoạt ảnh VP9 WebM nền trong suốt đóng gói sẵn, kèm khung ảnh PNG dự phòng.
+- **Hai nhân vật, 37 hành động.** Trong **Actions → Character** hoặc **Character** trên menu chuột phải của thú cưng, chọn **Auto** để nhân vật thay đổi theo mô hình của cuộc trò chuyện hiện tại, hoặc chọn cố định Gemini-chan hay Claude-chan. Mỗi nhân vật có lời thoại và trang phục riêng. Claude-chan dùng 14 hoạt ảnh chính cho 37 hành động.
+- **Cảnh tương tác.** Hai nhân vật có thể đập tay khi bạn đổi mô hình, bàn giao công việc khi hết hạn mức hoặc cùng xuất hiện khi Gemini và Claude làm việc song song trong hai cuộc trò chuyện.
+- **Bốn bảng màu.** Vào **Settings → Sidebar → Color Theme** để chọn **Google** (mặc định), **Native**, **Aurora** hoặc **Sakura**. Thanh bên tự chuyển sáng hoặc tối theo ứng dụng.
+- **API-equivalent value.** Chọn **Auto**, **Gemini** hoặc **Claude/GPT** độc lập với vòng hạn mức. Xem chi phí ước tính và số tiền tiết kiệm nhờ bộ nhớ đệm cho cuộc trò chuyện và chu kỳ hiện tại. Nhấp vào nhãn chu kỳ để chuyển giữa **Weekly** và **5h**.
 - **Bộ đôi vòng tròn Hạn mức Mô hình (Quota) & Ngữ cảnh (CTX) thời gian thực.** Theo dõi hạn mức tuần & 5 giờ của nhóm mô hình Gemini cũng như Claude/GPT song song với mức sử dụng ngữ cảnh theo từng cuộc trò chuyện (`đã dùng / giới hạn` & tỷ lệ trúng bộ nhớ đệm cache) mà không tiêu tốn một token nào. Nhấp vào bất kỳ dòng hạn mức nào trong thanh bên để gắn vào vòng Quota trên màn hình, và nhấp vào từng vòng tròn để bật/tắt thẻ chi tiết.
 - **Chia vạch hạn mức tuần và ngưỡng an toàn trong ngày.** Trong thanh bên **Settings → General → Weekly quota segments**, bạn có thể chọn **Weekly days**, **Custom segments**, hoặc **Off**. Chế độ `Weekly days` mặc định chọn đủ 7 ngày trong tuần; hãy bật/tắt những ngày bạn thực sự làm việc để thanh đo và vòng tròn Weekly chia đúng số vạch tương ứng. Vạch mốc hiển thị phần hạn mức nên giữ lại cho những ngày làm việc còn lại trước kỳ làm mới (ngày reset vẫn được tính nếu giờ reset rơi vào 06:00 sáng trở đi theo giờ địa phương). Nhãn **Today** hoặc **Over** sẽ xuất hiện khi mức còn lại chênh lệch ít nhất 5 điểm phần trăm so với ngưỡng chuẩn. `Custom segments` cho phép chia tùy ý từ 2–20 phần.
-- **Chế độ hiển thị linh hoạt (bao gồm chế độ chỉ hiện vòng tròn).** Bật/tắt độc lập **Show Pet**, **Show Quota Ring** và **Show Context Ring**. Kéo thả riêng từng vòng Quota và Context đi bất cứ đâu trên màn hình. Bạn có thể ẩn nhân vật để chỉ giữ lại hai vòng đồng hồ gọn gàng, hoặc ẩn vòng tròn để chỉ giữ lại mỗi Gemini-chan.
+- **Chế độ hiển thị linh hoạt (bao gồm chế độ chỉ hiện vòng tròn).** Bật/tắt độc lập **Show Pet**, **Show Quota Ring** và **Show Context Ring**. Kéo thả riêng từng vòng Quota và Context đi bất cứ đâu trên màn hình. Bạn có thể ẩn nhân vật để chỉ giữ lại hai vòng đồng hồ gọn gàng, hoặc ẩn vòng tròn để chỉ giữ lại nhân vật.
 - **Tích hợp sẵn tiếng Anh, 简体中文, 繁體中文 và 日本語.** Đổi ngôn ngữ ngay từ thanh bên hoặc menu chuột phải trên màn hình cho toàn bộ giao diện, menu, thông số chi tiết và kho lời thoại của cả 37 hành động.
 - **Bong bóng thoại viền cầu vồng tinh tế & âm thanh chuông gió êm dịu.** Bong bóng nền xám đen đồng nhất với viền chuyển sắc Gemini nhẹ nhàng thông báo các cột mốc tác vụ/quota quan trọng mà không gây rối mắt. Âm thanh Web Audio (tùy chọn) phát tiếng chuông gió / đàn marimba dịu tai tương ứng với thao tác xoa đầu, chọc khi đang bận và lúc hoàn thành công việc.
 - **Phản ứng tương tác & đồ chơi trên bàn làm việc.** Xoa đầu khi cô bé đang rảnh, chọc nhẹ lúc cô bé đang làm việc để xem biểu cảm “đang bận code”, hoặc lấy **Cần câu lông vũ (Feather Wand)** / **Cuộn len (Yarn Ball)** ra đùa trên màn hình. Bạn có thể ghim bất kỳ tư thế nào và nhấn **↺ Auto** bất cứ lúc nào để cô bé tiếp tục đồng bộ theo Antigravity.
@@ -55,7 +62,11 @@ Sao chép câu lệnh dưới đây vào cuộc trò chuyện Antigravity và ch
 Install Gemini-chan by running agy plugin install https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet, then tell me where to open her panel.
 ```
 
-### 3. Clone và cài đặt cục bộ
+### 3. Cài đặt từ tệp ZIP hoặc bản sao cục bộ
+
+Với **v2.0.0**, giải nén `gemini-chan-antigravity-pet-v2.0.0.zip` và mở terminal tại thư mục chứa `plugin.json`. Bỏ qua hai lệnh Git bên dưới và chạy trình cài đặt cho hệ điều hành của bạn. Trước khi nâng cấp, hãy thoát Antigravity và ứng dụng thú cưng nổi. Cài đặt cá nhân, lời thoại và trang phục tùy chỉnh được lưu trong thư mục dữ liệu riêng.
+
+Nếu dùng mã nguồn từ Git, hãy sao chép kho mã trước.
 
 ```sh
 git clone https://github.com/OrangeOrcaDraws/gemini-chan-antigravity-pet.git
@@ -65,7 +76,8 @@ cd gemini-chan-antigravity-pet
 **macOS và Linux**
 
 ```sh
-./scripts/install.sh
+chmod +x scripts/run-hook.sh
+sh scripts/install.sh
 ```
 
 **Windows PowerShell**
@@ -80,11 +92,11 @@ Nếu chính sách thực thi (Execution Policy) của Windows chặn chạy scr
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-Bộ cài sẽ sao chép plugin gốc vào `~/.gemini/config/plugins/gemini-chan/` trên macOS/Linux hoặc `%USERPROFILE%\.gemini\config\plugins\gemini-chan\` trên Windows. Để cập nhật, hãy kéo các thay đổi mới nhất rồi chạy lại bộ cài. Khởi động lại Antigravity sau khi cài đặt hoặc cập nhật.
+Bộ cài sẽ sao chép plugin gốc vào `~/.gemini/config/plugins/gemini-chan/` trên macOS/Linux hoặc `%USERPROFILE%\.gemini\config\plugins\gemini-chan\` trên Windows. Để cập nhật, giải nén tệp ZIP mới hoặc cập nhật bản sao Git, rồi chạy lại bộ cài. Khởi động lại Antigravity sau khi cài đặt hoặc cập nhật.
 
 ### 4. Tiện ích mở rộng Sidebar cho Antigravity IDE
 
-Do khung giao diện phụ `sidecar.json` mặc định chỉ chạy trên bản ứng dụng độc lập Antigravity Desktop App, kho mã nguồn này đi kèm sẵn một bộ cầu nối VS Code WebviewView gọn nhẹ (`ide/`) giúp nhúng nguyên vẹn khung Sidebar của Gemini-chan vào thẳng bên trong **Antigravity IDE** thông qua kênh Node IPC cục bộ (không mở bất kỳ cổng mạng nào).
+Do khung giao diện phụ `sidecar.json` mặc định chỉ chạy trên bản ứng dụng độc lập Antigravity Desktop App, kho mã nguồn này đi kèm sẵn một bộ cầu nối VS Code WebviewView gọn nhẹ (`ide/`) giúp nhúng nguyên vẹn khung Sidebar `v2.0` của Gemini-chan & Claude-chan vào thẳng bên trong **Antigravity IDE** thông qua kênh Node IPC cục bộ (không mở bất kỳ cổng mạng nào).
 
 **macOS và Linux**
 
@@ -128,9 +140,22 @@ node scripts/setup-desktop.mjs
 ### Chế độ hiển thị & Bộ đôi vòng tròn
 
 - Mở **Settings → Desktop Display** hoặc menu chuột phải trên thú cưng nổi để bật/tắt độc lập **Show Pet**, **Show Quota Ring** và **Show Context Ring** theo mọi tổ hợp (kể cả chế độ chỉ hiện vòng tròn hoặc chỉ dùng trong Sidebar). Bật bất kỳ thành phần desktop nào sẽ tự khởi chạy Electron; tắt cả ba sẽ tự đóng Electron.
-- Dòng đầu tiên trong menu chuột phải của từng phần tử dùng để ẩn riêng phần tử đó. Chọn **Hide Gemini-chan** vẫn giữ nguyên các vòng tròn đang bật, kể cả các vòng đặt ở chế độ **Click to Show**. Chọn **Close All Desktop Windows** ở cuối menu chuột phải hoặc menu khay hệ thống để thoát hoàn toàn Electron. Thanh bên và bản desktop đồng bộ cài đặt tức thì qua `unified-config.json`.
+- Dòng đầu tiên trong menu chuột phải của từng phần tử dùng để ẩn riêng phần tử đó. Chọn **Hide Gemini-chan** hoặc **Hide Claude-chan** vẫn giữ nguyên các vòng tròn đang bật, kể cả các vòng đặt ở chế độ **Click to Show**. Chọn **Close All Desktop Windows** ở cuối menu chuột phải hoặc menu khay hệ thống để thoát hoàn toàn Electron. Thanh bên và bản desktop đồng bộ cài đặt tức thì qua `unified-config.json`.
 - Mỗi vòng tròn ban đầu neo cạnh Gemini-chan và di chuyển theo cô bé cho tới khi bạn tự kéo vòng tròn sang vị trí riêng. Chọn **Reset Desktop Positions** từ menu chuột phải hoặc khay hệ thống để đưa toàn bộ về vị trí gốc và neo lại như cũ. **Settings → Layout Side** dùng để đổi bên hiển thị bong bóng thoại và vòng tròn neo. Trong thanh bên, nhấp menu trạng thái để ghim bất kỳ tư thế nào và nhấp **↺ Auto** bất cứ lúc nào để quay lại chế độ tự động theo dõi Antigravity.
 - Đặt vòng tròn sang **Click to Show** nếu muốn bật/tắt vòng tròn bằng thao tác xoa đầu. Khi tắt nhân vật, các vòng tròn đang bật vẫn tiếp tục hiển thị. Ở mức **Edge Inset** mặc định bằng `0`, Gemini-chan có thể đứng sát mép trái/phải màn hình; tăng **Edge Inset** để chừa khoảng đệm hai bên (tự co giãn theo kích thước màn hình). **Show Dock / Taskbar Icon** dùng để ẩn/hiện biểu tượng ứng dụng dưới thanh tác vụ.
+
+### Cách đọc thanh bên
+
+| Mục | Phạm vi |
+| --- | --- |
+| **This conversation** | Auto tính mọi lượt gọi trong cuộc trò chuyện. Chọn Gemini hoặc Claude/GPT trên thẻ API để lọc cả hai dòng và phần chi tiết. |
+| **Current cycle** | Các lượt gọi trong mọi cuộc trò chuyện trên máy thuộc nhóm đã chọn (Auto theo mô hình hiện tại). Mặc định là **Weekly**. Lựa chọn gần nhất được lưu lại, kể cả **5h**. |
+| **Cache hit / Saved** | Bên trái là số token đầu vào đọc từ bộ nhớ đệm. Bên phải là số tiền ước tính tiết kiệm được so với giá đầu vào thông thường. |
+| **Context** | Cửa sổ ngữ cảnh hiện tại. Tỷ lệ trúng bộ nhớ đệm chỉ tính cho lần gọi gần nhất. |
+
+Số tiền ước tính dựa trên [bảng giá API văn bản](scripts/api-value.mjs) và dữ liệu sử dụng trên máy. Đây không phải hóa đơn hay số dư gói đăng ký. Lượt gọi chưa có giá vẫn được tính token và có thông báo. Ước tính không bao gồm phí lưu trữ. Chi phí ghi bộ nhớ đệm của Claude được tính theo mức giá 5 phút.
+
+**Model Quotas** tự theo nhóm mô hình hiện tại. Nhấp tên nhóm để xem nhóm khác hoặc bật **Settings → Sidebar → Show all model quotas**. Nhấp **thanh hạn mức** tuần hoặc 5 giờ để gắn với vòng Quota trên desktop. Việc xem nhóm khác hoặc đổi chu kỳ API không làm thay đổi vòng này.
 
 ### Hạn mức Mô hình (Model Quotas) & Ngữ cảnh (CTX) trực tiếp
 
@@ -149,7 +174,7 @@ Cả hai vòng tròn có đường kính 52 CSS pixel ở kích thước chuẩn
 
 ### Trang phục & Gói giao diện tùy chỉnh (Skin Packs)
 
-Bộ đồ ngủ **Starlight Pajamas** được đóng gói sẵn ngay từ đầu — mở mục **Outfit** trong cài đặt thanh bên hoặc menu màn hình để chuyển đổi giữa **Auto** (tự động mặc đồ ngủ vào ban đêm từ `22:00`), **Default** và **Starlight Pajamas**. Để thêm gói skin tự thiết kế, hãy đặt thư mục skin vào `~/.antigravity-gemini-chan/packs/skins/` (hoặc `packs/skins/` bên trong thư mục `GEMINI_CHAN_DATA_DIR` tùy chỉnh) rồi khởi động lại.
+Bộ đồ ngủ **Starlight Pajamas** được tích hợp sẵn cho Gemini-chan — mở mục **Outfit** trong cài đặt thanh bên hoặc menu màn hình để chuyển đổi giữa **Auto** (tự động mặc đồ ngủ vào ban đêm từ `22:00`), **Default** và **Starlight Pajamas**. Để thêm gói skin tự thiết kế, hãy đặt thư mục skin vào `~/.antigravity-gemini-chan/packs/skins/` (hoặc `packs/skins/` bên trong thư mục `GEMINI_CHAN_DATA_DIR` tùy chỉnh) rồi khởi động lại. Trong `pack.json`, đặt `"characterId": "claude"` cho Claude-chan. Gói cũ không có trường này vẫn dùng cho Gemini-chan.
 
 ## Danh sách 37 trạng thái hoạt ảnh
 
@@ -202,7 +227,7 @@ Tính năng **Quiet Bubbles** được bật mặc định giúp giãn cách cá
 
 ## Quyền riêng tư & Phạm vi hoạt động
 
-Gemini-chan chỉ đọc dữ liệu trạng thái của Antigravity mà không bao giờ chỉnh sửa dữ liệu gốc của hệ thống, chỉ ghi tệp cấu hình và nhật ký riêng của mình trên máy cục bộ. Plugin **tuyệt đối không tải dữ liệu người dùng lên mạng**. Kết nối mạng tùy chọn duy nhất là yêu cầu ẩn danh kiểm tra bản phát hành mới trên GitHub Releases (có thể tắt hoàn toàn trong Settings).
+Plugin đọc nhật ký trò chuyện của Antigravity trên máy để tính mức sử dụng ngữ cảnh, chi phí API ước tính và khoản tiết kiệm nhờ bộ nhớ đệm. Hạn mức được lấy qua Antigravity CLI đã đăng nhập. Các phép tính được thực hiện trên máy và nội dung cuộc trò chuyện không được gửi lên GitHub. Bạn có thể tắt kiểm tra phiên bản mới trên GitHub trong **Settings → Sidebar**.
 
 Dự án giữ đúng định hướng là một người bạn đồng hành WebM nhẹ nhàng — không can thiệp gửi tin nhắn, không tự mở hội thoại, không chặn quyền phê duyệt công cụ và không nhồi nhét bộ dựng 3D/Live2D nặng nề. Nếu muốn tùy biến thành một trung tâm điều khiển lớn hơn, bạn hoàn toàn có thể fork kho mã nguồn MIT này.
 
@@ -230,7 +255,7 @@ Các mục trong `states` và `ambient` gốc sẽ mở rộng kho câu thoại 
 
 1. Đặt hai ảnh PNG nền trong suốt vào [`assets/states/`](assets/states/), ưu tiên cùng kích thước khung `512 × 512` để nhân vật không bị lệch vị trí. Nếu có video, thêm tệp VP9 nền trong suốt đặt tên `<action-id>.webm` vào `assets/videos/`.
 2. Khai báo thêm đối tượng hành động vào [`sidecars/gemini_chan/actions.json`](sidecars/gemini_chan/actions.json) với `id` duy nhất, nhãn `label`, nhóm `work` / `reaction` / `vibe`, biểu tượng `icon`, độ trễ khung hình `frameMs` (mili-giây), danh sách hai tệp ảnh trong `frames` và kiểu bong bóng `bubbleStyle` (`speech`, `thought`, `burst` hoặc `love`). Thêm `"idleAmbient": true` nếu muốn đưa tư thế này vào vòng xoay ngẫu nhiên lúc rảnh.
-3. Bổ sung lời thoại cho ID mới trong `custom-quotes.json` hoặc trực tiếp trong [`quotes.json`](sidecars/gemini_chan/quotes.json).
+3. Bổ sung lời thoại cho ID mới trong `custom-quotes.json` hoặc trực tiếp trong [`quotes.json`](sidecars/gemini_chan/quotes.json). Thêm ánh xạ cho Claude-chan trong [character-registry.mjs](scripts/character-registry.mjs).
 4. Cài đặt lại từ bản mã nguồn cục bộ và khởi động lại Antigravity để chọn trạng thái mới trong menu.
 
 ## Liên kết cùng chuỗi dự án
